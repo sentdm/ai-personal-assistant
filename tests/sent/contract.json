@@ -1,0 +1,330 @@
+{
+  "source": "https://docs.sent.dm/api/openapi/v3",
+  "readOn": "2026-12-26",
+  "sha256": "df3feac62073126f3e809b0557b7fd9f49f62ea5bc5973295ddb49409a596b3a",
+  "operations": [
+    {
+      "operation": "POST /v3/sender-profiles",
+      "idempotencyKey": true,
+      "profileHeader": false,
+      "data": "typed",
+      "bodyFields": [
+        "agent_template_id",
+        "billing",
+        "channels",
+        "compliance",
+        "description",
+        "name",
+        "notifications",
+        "sandbox",
+        "short_name"
+      ]
+    },
+    {
+      "operation": "GET /v3/sender-profiles/{id}",
+      "idempotencyKey": false,
+      "profileHeader": false,
+      "data": "typed",
+      "bodyFields": []
+    },
+    {
+      "operation": "POST /v3/agents",
+      "idempotencyKey": true,
+      "profileHeader": true,
+      "data": "typed",
+      "bodyFields": [
+        "basics",
+        "catalog_template_id",
+        "channels",
+        "connected_mcp_servers",
+        "goal",
+        "icon",
+        "label",
+        "limits",
+        "models",
+        "name",
+        "provider_keys",
+        "skills",
+        "template_id"
+      ]
+    },
+    {
+      "operation": "GET /v3/agents/{id}",
+      "idempotencyKey": false,
+      "profileHeader": true,
+      "data": "typed",
+      "bodyFields": []
+    },
+    {
+      "operation": "DELETE /v3/agents/{id}",
+      "idempotencyKey": false,
+      "profileHeader": true,
+      "data": "typed",
+      "bodyFields": []
+    },
+    {
+      "operation": "PATCH /v3/agents/{id}/draft",
+      "idempotencyKey": true,
+      "profileHeader": true,
+      "data": "untyped",
+      "bodyFields": [
+        "basics",
+        "channels",
+        "connected_mcp_servers",
+        "label",
+        "limits",
+        "models",
+        "skills"
+      ]
+    },
+    {
+      "operation": "GET /v3/agents/{id}/guardrails",
+      "idempotencyKey": false,
+      "profileHeader": true,
+      "data": "typed",
+      "bodyFields": []
+    },
+    {
+      "operation": "PATCH /v3/agents/{id}/guardrails",
+      "idempotencyKey": true,
+      "profileHeader": true,
+      "data": "typed",
+      "bodyFields": [
+        "contact_spend_cap_usd",
+        "overall_spend_cap_period",
+        "overall_spend_cap_usd"
+      ]
+    },
+    {
+      "operation": "GET /v3/agents/{id}/readiness",
+      "idempotencyKey": false,
+      "profileHeader": true,
+      "data": "typed",
+      "bodyFields": []
+    },
+    {
+      "operation": "POST /v3/agents/{id}/deploy",
+      "idempotencyKey": true,
+      "profileHeader": true,
+      "data": "typed",
+      "bodyFields": ["label", "save_as_template"]
+    },
+    {
+      "operation": "POST /v3/agents/{id}/pause",
+      "idempotencyKey": true,
+      "profileHeader": true,
+      "data": "typed",
+      "bodyFields": []
+    },
+    {
+      "operation": "POST /v3/agents/{id}/stop",
+      "idempotencyKey": true,
+      "profileHeader": true,
+      "data": "typed",
+      "bodyFields": []
+    },
+    {
+      "operation": "GET /v3/agents/{id}/mcp-servers",
+      "idempotencyKey": false,
+      "profileHeader": true,
+      "data": "untyped",
+      "bodyFields": []
+    },
+    {
+      "operation": "POST /v3/agents/{id}/mcp-servers",
+      "idempotencyKey": true,
+      "profileHeader": true,
+      "data": "untyped",
+      "bodyFields": ["api_key", "name", "url"]
+    },
+    {
+      "operation": "POST /v3/agents/{id}/mcp-servers/{serverId}/refresh",
+      "idempotencyKey": true,
+      "profileHeader": true,
+      "data": "untyped",
+      "bodyFields": []
+    },
+    {
+      "operation": "PUT /v3/agents/{id}/mcp-servers/{serverId}/grant",
+      "idempotencyKey": true,
+      "profileHeader": true,
+      "data": "untyped",
+      "bodyFields": ["label", "tools"]
+    },
+    {
+      "operation": "DELETE /v3/agents/{id}/mcp-servers/{serverId}",
+      "idempotencyKey": false,
+      "profileHeader": true,
+      "data": "untyped",
+      "bodyFields": []
+    },
+    {
+      "operation": "GET /v3/agents/{id}/instances",
+      "idempotencyKey": false,
+      "profileHeader": true,
+      "data": "untyped",
+      "bodyFields": []
+    },
+    {
+      "operation": "POST /v3/agents/{id}/instances",
+      "idempotencyKey": true,
+      "profileHeader": true,
+      "data": "typed",
+      "bodyFields": ["idempotency_key", "instances"]
+    },
+    {
+      "operation": "PATCH /v3/agents/{id}/instances/{instanceId}",
+      "idempotencyKey": true,
+      "profileHeader": true,
+      "data": "untyped",
+      "bodyFields": ["context", "wake"]
+    },
+    {
+      "operation": "DELETE /v3/agents/{id}/instances/{instanceId}",
+      "idempotencyKey": false,
+      "profileHeader": true,
+      "data": "none",
+      "bodyFields": []
+    },
+    {
+      "operation": "GET /v3/channels",
+      "idempotencyKey": false,
+      "profileHeader": true,
+      "data": "typed",
+      "bodyFields": []
+    },
+    {
+      "operation": "GET /v3/channels/voice/{number}",
+      "idempotencyKey": false,
+      "profileHeader": true,
+      "data": "typed",
+      "bodyFields": []
+    },
+    {
+      "operation": "PATCH /v3/channels/voice/{number}",
+      "idempotencyKey": true,
+      "profileHeader": true,
+      "data": "typed",
+      "bodyFields": [
+        "agent_id",
+        "callback_url",
+        "default_for_app_calls",
+        "sandbox",
+        "status"
+      ]
+    },
+    {
+      "operation": "POST /v3/webhooks",
+      "idempotencyKey": true,
+      "profileHeader": true,
+      "data": "typed",
+      "bodyFields": [
+        "agent_id",
+        "display_name",
+        "endpoint_url",
+        "event_filters",
+        "event_types",
+        "is_inheritable",
+        "retry_count",
+        "sandbox",
+        "sender_profile",
+        "timeout_seconds"
+      ]
+    },
+    {
+      "operation": "GET /v3/sender-profiles",
+      "idempotencyKey": false,
+      "profileHeader": false,
+      "data": "typed",
+      "bodyFields": []
+    },
+    {
+      "operation": "GET /v3/agents",
+      "idempotencyKey": false,
+      "profileHeader": true,
+      "data": "typed",
+      "bodyFields": []
+    },
+    {
+      "operation": "GET /v3/agents/prerequisites",
+      "idempotencyKey": false,
+      "profileHeader": true,
+      "data": "typed",
+      "bodyFields": []
+    },
+    {
+      "operation": "GET /v3/webhooks",
+      "idempotencyKey": false,
+      "profileHeader": true,
+      "data": "typed",
+      "bodyFields": []
+    },
+    {
+      "operation": "GET /v3/agents/{id}/instances/{instanceId}",
+      "idempotencyKey": false,
+      "profileHeader": true,
+      "data": "untyped",
+      "bodyFields": []
+    },
+    {
+      "operation": "GET /v3/agents/{id}/instances/{instanceId}/events",
+      "idempotencyKey": false,
+      "profileHeader": true,
+      "data": "untyped",
+      "bodyFields": []
+    },
+    {
+      "operation": "GET /v3/agents/{id}/decisions",
+      "idempotencyKey": false,
+      "profileHeader": true,
+      "data": "untyped",
+      "bodyFields": []
+    },
+    {
+      "operation": "PATCH /v3/agents/{id}/decisions/{decisionId}",
+      "idempotencyKey": true,
+      "profileHeader": true,
+      "data": "untyped",
+      "bodyFields": ["reason", "status"]
+    },
+    {
+      "operation": "POST /v3/channels/voice",
+      "idempotencyKey": true,
+      "profileHeader": true,
+      "data": "typed",
+      "bodyFields": [
+        "agent_id",
+        "area_code",
+        "callback_url",
+        "default_for_app_calls",
+        "number",
+        "sandbox"
+      ]
+    },
+    {
+      "operation": "DELETE /v3/webhooks/{id}",
+      "idempotencyKey": false,
+      "profileHeader": true,
+      "data": "none",
+      "bodyFields": ["sandbox"]
+    },
+    {
+      "operation": "POST /v3/messages",
+      "idempotencyKey": true,
+      "profileHeader": true,
+      "data": "typed",
+      "bodyFields": [
+        "agent_id",
+        "channel",
+        "channels",
+        "media_urls",
+        "sandbox",
+        "scheduled_at",
+        "subject",
+        "template",
+        "text",
+        "to"
+      ]
+    }
+  ]
+}

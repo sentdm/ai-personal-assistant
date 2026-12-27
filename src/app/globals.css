@@ -1,0 +1,332 @@
+@import "tailwindcss";
+
+/*
+ * Sent design tokens adapted from sent.dm / Sent Agents docs.
+ * Raw light/dark tokens pair with @media (prefers-color-scheme: dark) and light-dark()
+ * so native browser chrome, scrollbars, and form controls adapt without FOUC.
+ */
+:root {
+  color-scheme: light dark;
+
+  --sent-bg-light: #fdfcfc;
+  --sent-bg-dark: #0d0b0a;
+  --sent-fg-light: #130f0c;
+  --sent-fg-dark: #f2f0ee;
+  --sent-card-light: #ffffff;
+  --sent-card-dark: #131110;
+  --sent-muted-light: #f5f4f3;
+  --sent-muted-dark: #1a1716;
+  --sent-muted-fg-light: #6b6560;
+  --sent-muted-fg-dark: #9b948e;
+  --sent-border-light: #ebe9e8;
+  --sent-border-dark: #26221f;
+  --sent-line-light: #f0efef;
+  --sent-line-dark: #1f1c1a;
+  --sent-line-strong-light: #dedcdc;
+  --sent-line-strong-dark: #2c2825;
+  --sent-accent-light: #266df0;
+  --sent-accent-dark: #6b9bf7;
+  --sent-accent-fg-light: #fdfcfc;
+  --sent-accent-fg-dark: #0d0b0a;
+  --sent-dot-light: #bdb7b2;
+  --sent-dot-dark: #4a4440;
+  --sent-danger-light: #c9342c;
+  --sent-danger-dark: #f87171;
+  --sent-danger-bg-light: #fef2f2;
+  --sent-danger-bg-dark: #2a1212;
+  --sent-ok-light: #15803d;
+  --sent-ok-dark: #4ade80;
+  --sent-scroll-thumb-light: #b7b1ac;
+  --sent-scroll-thumb-dark: #57514c;
+  --sent-scroll-track-light: #f5f4f3;
+  --sent-scroll-track-dark: #131110;
+
+  --sent-bg: var(--sent-bg-light);
+  --sent-fg: var(--sent-fg-light);
+  --sent-card: var(--sent-card-light);
+  --sent-muted: var(--sent-muted-light);
+  --sent-muted-fg: var(--sent-muted-fg-light);
+  --sent-border: var(--sent-border-light);
+  --sent-line: var(--sent-line-light);
+  --sent-line-strong: var(--sent-line-strong-light);
+  --sent-accent: var(--sent-accent-light);
+  --sent-accent-fg: var(--sent-accent-fg-light);
+  --dither-dot: var(--sent-dot-light);
+  --sent-danger: var(--sent-danger-light);
+  --sent-danger-bg: var(--sent-danger-bg-light);
+  --sent-ok: var(--sent-ok-light);
+  --sent-scroll-thumb: var(--sent-scroll-thumb-light);
+  --sent-scroll-track: var(--sent-scroll-track-light);
+
+  @media (prefers-color-scheme: dark) {
+    --sent-bg: var(--sent-bg-dark);
+    --sent-fg: var(--sent-fg-dark);
+    --sent-card: var(--sent-card-dark);
+    --sent-muted: var(--sent-muted-dark);
+    --sent-muted-fg: var(--sent-muted-fg-dark);
+    --sent-border: var(--sent-border-dark);
+    --sent-line: var(--sent-line-dark);
+    --sent-line-strong: var(--sent-line-strong-dark);
+    --sent-accent: var(--sent-accent-dark);
+    --sent-accent-fg: var(--sent-accent-fg-dark);
+    --dither-dot: var(--sent-dot-dark);
+    --sent-danger: var(--sent-danger-dark);
+    --sent-danger-bg: var(--sent-danger-bg-dark);
+    --sent-ok: var(--sent-ok-dark);
+    --sent-scroll-thumb: var(--sent-scroll-thumb-dark);
+    --sent-scroll-track: var(--sent-scroll-track-dark);
+  }
+
+  @supports (color: light-dark(white, black)) {
+    --sent-bg: light-dark(var(--sent-bg-light), var(--sent-bg-dark));
+    --sent-fg: light-dark(var(--sent-fg-light), var(--sent-fg-dark));
+    --sent-card: light-dark(var(--sent-card-light), var(--sent-card-dark));
+    --sent-muted: light-dark(var(--sent-muted-light), var(--sent-muted-dark));
+    --sent-muted-fg: light-dark(
+      var(--sent-muted-fg-light),
+      var(--sent-muted-fg-dark)
+    );
+    --sent-border: light-dark(
+      var(--sent-border-light),
+      var(--sent-border-dark)
+    );
+    --sent-line: light-dark(var(--sent-line-light), var(--sent-line-dark));
+    --sent-line-strong: light-dark(
+      var(--sent-line-strong-light),
+      var(--sent-line-strong-dark)
+    );
+    --sent-accent: light-dark(
+      var(--sent-accent-light),
+      var(--sent-accent-dark)
+    );
+    --sent-accent-fg: light-dark(
+      var(--sent-accent-fg-light),
+      var(--sent-accent-fg-dark)
+    );
+    --dither-dot: light-dark(var(--sent-dot-light), var(--sent-dot-dark));
+    --sent-danger: light-dark(
+      var(--sent-danger-light),
+      var(--sent-danger-dark)
+    );
+    --sent-danger-bg: light-dark(
+      var(--sent-danger-bg-light),
+      var(--sent-danger-bg-dark)
+    );
+    --sent-ok: light-dark(var(--sent-ok-light), var(--sent-ok-dark));
+    --sent-scroll-thumb: light-dark(
+      var(--sent-scroll-thumb-light),
+      var(--sent-scroll-thumb-dark)
+    );
+    --sent-scroll-track: light-dark(
+      var(--sent-scroll-track-light),
+      var(--sent-scroll-track-dark)
+    );
+  }
+
+  accent-color: var(--sent-accent);
+  scrollbar-color: var(--sent-scroll-thumb) var(--sent-scroll-track);
+}
+
+@supports not (scrollbar-color: auto) {
+  :root::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  :root::-webkit-scrollbar-thumb {
+    background: var(--sent-scroll-thumb);
+  }
+  :root::-webkit-scrollbar-track {
+    background: var(--sent-scroll-track);
+  }
+}
+
+@theme inline {
+  --font-sans: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-geist-mono), ui-monospace, SFMono-Regular, monospace;
+  --font-display: var(--font-newsreader), Georgia, serif;
+  --color-sent-bg: var(--sent-bg);
+  --color-sent-fg: var(--sent-fg);
+  --color-sent-card: var(--sent-card);
+  --color-sent-muted: var(--sent-muted);
+  --color-sent-muted-fg: var(--sent-muted-fg);
+  --color-sent-border: var(--sent-border);
+  --color-sent-line: var(--sent-line);
+  --color-sent-line-strong: var(--sent-line-strong);
+  --color-sent-accent: var(--sent-accent);
+  --color-sent-accent-fg: var(--sent-accent-fg);
+}
+
+body {
+  background-color: var(--sent-bg);
+  color: var(--sent-fg);
+  letter-spacing: -0.0064em;
+}
+
+.font-display {
+  font-family: var(--font-display);
+  font-weight: 400;
+  font-feature-settings:
+    "kern" 1,
+    "liga" 1;
+  letter-spacing: -0.02em;
+  line-height: 1.1;
+}
+
+.sent-eyebrow {
+  font-family: var(--font-mono);
+  font-size: 0.6875rem;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--sent-muted-fg);
+}
+
+/* Sent dither-dot motif */
+.sent-dots {
+  background-image: radial-gradient(
+    var(--dither-dot) 0.75px,
+    transparent 0.9px
+  );
+  background-size: 8px 8px;
+}
+
+/* Sent gateway wire & check motion */
+@keyframes sent-pulse-once {
+  0% {
+    background-position: -40% 0;
+  }
+  14%,
+  100% {
+    background-position: 140% 0;
+  }
+}
+
+@keyframes sent-pulse-back {
+  0% {
+    background-position: 140% 0;
+  }
+  14%,
+  100% {
+    background-position: -40% 0;
+  }
+}
+
+@keyframes sent-check {
+  0% {
+    opacity: 0.35;
+  }
+  4%,
+  45% {
+    opacity: 1;
+  }
+  50%,
+  100% {
+    opacity: 0.35;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sent-motion,
+  .sent-motion * {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
+/* Post-interaction form validation (:user-invalid / :user-valid with fallback class) */
+.sent-input {
+  border-color: var(--sent-line-strong);
+  background-color: var(--sent-card);
+  color: var(--sent-fg);
+}
+
+.sent-input:focus-visible {
+  outline: 2px solid var(--sent-accent);
+  outline-offset: 1px;
+}
+
+.sent-input:is(:user-invalid, .user-invalid-fallback) {
+  border-color: var(--sent-danger);
+  background-color: var(--sent-danger-bg);
+}
+
+.sent-input:is(:user-valid, .user-valid-fallback) {
+  border-color: var(--sent-ok);
+}
+
+.field-error {
+  display: none;
+  color: var(--sent-danger);
+  font-size: 0.8125rem;
+  margin-top: 0.25rem;
+}
+
+.sent-input:is(:user-invalid, .user-invalid-fallback) + .field-error {
+  display: block;
+}
+
+/* Brand-consistent checkbox fallback where accent-color is unavailable */
+@supports not (accent-color: var(--sent-accent)) {
+  input[type="checkbox"].sent-checkbox {
+    position: absolute !important;
+    clip-path: inset(50%) !important;
+    overflow: hidden !important;
+    width: 1px !important;
+    height: 1px !important;
+    margin: -1px !important;
+    padding: 0 !important;
+    border: 0 !important;
+    white-space: nowrap !important;
+  }
+
+  .sent-checkbox-label {
+    position: relative;
+    padding-left: 1.75rem;
+    cursor: pointer;
+  }
+
+  input[type="checkbox"].sent-checkbox + span::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 0.15rem;
+    width: 1.1rem;
+    height: 1.1rem;
+    border: 1.5px solid var(--sent-line-strong);
+    background: var(--sent-card);
+    border-radius: 4px;
+    box-sizing: border-box;
+  }
+
+  input[type="checkbox"].sent-checkbox:focus-visible + span::before {
+    outline: 2px solid var(--sent-accent);
+    outline-offset: 2px;
+  }
+
+  input[type="checkbox"].sent-checkbox:checked + span::before {
+    background-color: var(--sent-accent);
+    border-color: var(--sent-accent);
+  }
+
+  input[type="checkbox"].sent-checkbox:checked + span::after {
+    content: "✓";
+    position: absolute;
+    left: 0.22rem;
+    top: 0.05rem;
+    color: var(--sent-accent-fg);
+    font-size: 0.78rem;
+    font-weight: 700;
+  }
+}
+
+.visually-hidden:where(:not(:focus-within, :active)) {
+  position: absolute !important;
+  clip-path: inset(50%) !important;
+  overflow: hidden !important;
+  width: 1px !important;
+  height: 1px !important;
+  margin: -1px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  white-space: nowrap !important;
+}

@@ -1,0 +1,56 @@
+{
+  "source": "https://github.com/mariagorskikh/open-instinct",
+  "commit": "2e5e71b72622d1262e212da7deb0e785bd95facd",
+  "license": "MIT",
+  "status": "reference",
+  "files": {
+    "PERSONA.md": {
+      "upstream": "packages/core/src/persona.ts (DEFAULT_PERSONA)",
+      "sha256": "6144ca26203b1e90e05941862c130431308b3e776848f272493ff79f545512a8"
+    },
+    "skills/daily-brief/SKILL.md": {
+      "upstream": "skills/daily-brief/SKILL.md",
+      "sha256": "31ca08888eb1b388fca4ed8c71d7c5831b10b0ab00e8f1693e4a04d20166eff7"
+    },
+    "skills/dining/SKILL.md": {
+      "upstream": "skills/dining/SKILL.md",
+      "sha256": "73febdff80eee0a90d6672eae4293d5569bfd75e8f776aa7fd05c0f6431315ea"
+    },
+    "skills/email-triage/SKILL.md": {
+      "upstream": "skills/email-triage/SKILL.md",
+      "sha256": "d31a02685ffa124b9f26444f279b5e20b1af4112cb4531c4e1937669147817bc"
+    },
+    "skills/files/SKILL.md": {
+      "upstream": "skills/files/SKILL.md",
+      "sha256": "ad93146842fd54ae66959076fb5cccbfb71d2dfcd32cef6c0e446d2f2331f20d"
+    },
+    "skills/onboarding/SKILL.md": {
+      "upstream": "skills/onboarding/SKILL.md",
+      "sha256": "d66475a885e0d7f0c312a82305f915b93b893d699050cb3e3d323e9622659250"
+    },
+    "skills/purchases/SKILL.md": {
+      "upstream": "skills/purchases/SKILL.md",
+      "sha256": "935baf352e70a4218ebf5663ea7a6b42d5f65789487603181ca0254f4e406fff"
+    },
+    "skills/research/SKILL.md": {
+      "upstream": "skills/research/SKILL.md",
+      "sha256": "8076fac4637f9a5bf366706d30309a7085e486cc2a00871c4a7c87317c5affa6"
+    },
+    "skills/rides/SKILL.md": {
+      "upstream": "skills/rides/SKILL.md",
+      "sha256": "6d6e83520931027fc130ad7508904e8d81ab53e5dbd79fdab8cab6b984c53fce"
+    },
+    "skills/scheduling/SKILL.md": {
+      "upstream": "skills/scheduling/SKILL.md",
+      "sha256": "a19b7aa29fcba1c8c3c10adcc9cfe4438dcfba244144ddda0ad8e8d604460cde"
+    },
+    "skills/travel/SKILL.md": {
+      "upstream": "skills/travel/SKILL.md",
+      "sha256": "30b567fee0fc85884f941f165a870e9a25d08b90b39ef131979915553e453c86"
+    },
+    "skills/trusted-network/SKILL.md": {
+      "upstream": "skills/trusted-network/SKILL.md",
+      "sha256": "6a0171c2b828f3125e95675665a3e424519560dbaf67d4de1e9caf128ab552e5"
+    }
+  }
+}

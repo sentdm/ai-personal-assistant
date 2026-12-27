@@ -1,0 +1,1 @@
+ALTER TABLE "agents" ADD COLUMN "stranger_cooldown_until" timestamp with time zone;

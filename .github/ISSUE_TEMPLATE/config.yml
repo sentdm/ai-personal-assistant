@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Sent Documentation
+    url: https://docs.sent.dm
+    about: API reference, Sent Agents guides, and webhooks documentation
+  - name: Sent Support
+    url: https://app.sent.dm
+    about: Account setup, sender compliance, and billing support

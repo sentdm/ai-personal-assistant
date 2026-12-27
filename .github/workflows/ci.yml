@@ -1,0 +1,34 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    # ubuntu-24.04 includes Postgres 16, which the database tests start locally.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      # Formatting, lint, types, every unit + RLS + v2 HMAC test, and production build (zero live keys).
+      - run: npm run check
+      # Offline diagnostic check.
+      - run: npm run doctor
+      # Real app and worker over HTTP against the local Sent stub (zero live keys).
+      - run: npm run demo

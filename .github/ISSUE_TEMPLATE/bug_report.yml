@@ -1,0 +1,26 @@
+name: Bug report
+description: Report a defect in this Sent example repository
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Describe the unexpected behavior and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Include exact commands (`npm run demo`, `npm run doctor`, etc.). Do not paste real API keys, webhook secrets, or real phone numbers.
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: OS, Node.js version, and Postgres version
+      placeholder: macOS 15, Node 22.12, Postgres 17
+    validations:
+      required: true

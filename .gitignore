@@ -1,0 +1,42 @@
+# dependencies
+/node_modules
+/.pnp
+.pnp.*
+
+# testing
+/coverage
+
+# next.js and builds
+/.next/
+/out/
+/build
+/dist
+*.tsbuildinfo
+next-env.d.ts
+
+# secrets
+.env*
+!.env.example
+local.env*
+*.env
+*.pem
+*.key
+
+# local state and test captures
+/.instinct/
+/data/
+/scripts/phase0/results/
+/scripts/phase2/results/
+*.sqlite
+*.sqlite3
+*.db
+*.log
+
+# tools and OS
+.DS_Store
+.vercel
+.idea/
+.vscode/*
+!.vscode/extensions.json
+.claude/settings.local.json
+.claude/worktrees/
