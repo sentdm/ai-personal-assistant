@@ -6,11 +6,11 @@ A multi-tenant personal assistant reached by SMS and voice, built on [Sent Agent
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Node.js 22+](https://img.shields.io/badge/Node.js-22%2B-339933.svg)](https://nodejs.org/)
 
-![AI Personal Assistant overview](./assets/hero.png)
-
-Each user signs up for a dedicated phone number, texts their assistant to manage calendar events, reminders, memory, web research, PDFs, and send-only email, and approves any external action before it runs. Policy, approval, and persona ideas are adapted from the MIT-licensed [open-instinct](https://github.com/mariagorskikh/open-instinct) project.
+Each user signs up for a dedicated phone number, texts their assistant to manage calendar events, reminders, memory, web research, PDFs, and send-only email, and approves any external action before it runs.
 
 **Try Sent in 2 min:** [Dashboard Playground](https://app.sent.dm) · **Docs:** [docs.sent.dm](https://docs.sent.dm)
+
+![AI Personal Assistant overview](./assets/hero.png)
 
 ## Why this example
 
