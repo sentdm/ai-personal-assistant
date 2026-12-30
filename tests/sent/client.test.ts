@@ -205,6 +205,7 @@ const calls: [string, unknown, (sent: SentClient) => Promise<unknown>][] = [
     (s) => s.agents.deploy("a1", { label: "v1" }, write),
   ],
   ["POST /v3/agents/{id}/pause", agent, (s) => s.agents.pause("a1", write)],
+  ["POST /v3/agents/{id}/resume", agent, (s) => s.agents.resume("a1", write)],
   ["POST /v3/agents/{id}/stop", agent, (s) => s.agents.stop("a1", write)],
   ["GET /v3/agents/{id}/mcp-servers", [], (s) => s.mcpServers.list("a1")],
   [

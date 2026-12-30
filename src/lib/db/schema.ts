@@ -197,7 +197,7 @@ export const jobs = pgTable(
     kind: text("kind").notNull(),
     /** IDs only. Anything private stays in a tenant table and is read when the job runs. */
     payload: jsonb("payload")
-      .$type<Record<string, string | number>>()
+      .$type<Record<string, string | number | boolean>>()
       .notNull(),
     /** Enqueuing the same key twice keeps the first job. */
     dedupeKey: text("dedupe_key").unique(),

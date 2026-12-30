@@ -302,6 +302,14 @@ export class SentClient {
         path: agentPath(agentId, "/pause"),
       }),
 
+    /** Back to the version it had. Sent answers 409 CONFLICT_023 while it is at its spend cap. */
+    resume: (agentId: string, options: WriteOptions) =>
+      this.#transport.request(agentSchema, {
+        ...options,
+        method: "POST",
+        path: agentPath(agentId, "/resume"),
+      }),
+
     /** Final. A stopped agent can't be resumed. */
     stop: (agentId: string, options: WriteOptions) =>
       this.#transport.request(agentSchema, {

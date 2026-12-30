@@ -1,15 +1,19 @@
 import "server-only";
 import { createHash } from "node:crypto";
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
+import { enqueueAgentCheck } from "@/lib/agent-health";
 import type { App } from "@/lib/app";
 import { audit } from "@/lib/audit";
+import { recordOptOut, smsConsent } from "@/lib/consent";
 import { renderContext } from "@/lib/context";
 import type { Tx } from "@/lib/db/client";
 import { agents, wakes } from "@/lib/db/schema";
 import { enqueue, type Job, type JobPayloads } from "@/lib/jobs/queue";
 import type { McpConnection } from "@/lib/mcp/auth";
 import { emitOpsAlert } from "@/lib/ops/alerts";
+import { reopenOwner } from "@/lib/owner-conversation";
 import { isRefusal } from "@/lib/sent/errors";
+import type { Instance } from "@/lib/sent/schemas";
 
 const CHECK_EVERY_MS = 10_000;
 /** Long enough for a turn with a few slow tool calls to end. */
@@ -69,12 +73,12 @@ function enqueueCheck(
   { connectionId, tenantId }: Owner,
   { wakeId, attempt }: Try,
   runAt: Date,
-  until: string,
+  { until, instanceId }: { until: string; instanceId: string },
 ): Promise<void> {
   return enqueue(tx, {
     kind: "check_wake",
     tenantId,
-    payload: { connectionId, wakeId, attempt, until },
+    payload: { connectionId, wakeId, attempt, until, instanceId },
     runAt,
     dedupeKey: `check:${wakeId}:${attempt}:${runAt.toISOString()}`,
   });
@@ -141,23 +145,34 @@ export async function sendWake(
 
   const context = await renderContext(app, connection);
   const sent = await app.sentFor(connection.accountId);
-  let updated;
-  try {
-    updated = await sent.instances.update(
+  const ask = (id: string) =>
+    sent.instances.update(
       agentId,
-      ownerInstanceId,
+      id,
       { context, wake: true },
       // A lost answer is retried under the same key, so it can't wake the agent twice. If a
       // memory changed in between, the bytes differ and Sent requires a new key.
-      { idempotencyKey: `wake-${wakeId}-${attempt}-${hash(context)}` },
+      { idempotencyKey: `wake-${wakeId}-${attempt}-${hash([id, context])}` },
     );
+  let instanceId = ownerInstanceId;
+  try {
+    let updated = await ask(instanceId);
+    // L3 showed PATCH on an ended instance returns 200 with state "ended" and starts no turn.
+    if (updated.state === "ended") {
+      const reopened = (await stillOptedOut(app, tenantId, updated))
+        ? undefined
+        : await reopenOwner(app, connection, instanceId);
+      if (!reopened)
+        return endWake(app, job, { status: "failed", reason: "opted_out" });
+      instanceId = reopened;
+      updated = await ask(instanceId);
+    }
+    if (updated.state === "ended")
+      return endWake(app, job, { status: "failed", reason: "instance_ended" });
   } catch (error) {
     if (!isRefusal(error)) throw error;
     return endWake(app, job, { status: "failed", reason: error.code });
   }
-  // L3 showed PATCH on an ended instance returns 200 with state "ended" and starts no turn.
-  if (updated.state === "ended")
-    return endWake(app, job, { status: "failed", reason: "instance_ended" });
   await app.db.tenant(tenantId, async (tx) => {
     const wake = await lockWake(tx, tenantId, wakeId);
     if (!isDue(wake, job.kind, attempt)) return;
@@ -168,8 +183,22 @@ export async function sendWake(
       connection,
       { wakeId, attempt },
       new Date(now + CHECK_EVERY_MS),
-      new Date(now + GIVE_UP_AFTER_MS).toISOString(),
+      { until: new Date(now + GIVE_UP_AFTER_MS).toISOString(), instanceId },
     );
+  });
+}
+
+/** Whether opting out ended this conversation, and the owner hasn't opted in again since. */
+function stillOptedOut(
+  app: App,
+  tenantId: string,
+  { outcome, ended_at }: Instance,
+): Promise<boolean> {
+  return app.db.tenant(tenantId, async (tx) => {
+    if (outcome !== "opted_out") return false;
+    // The webhook normally records this. Here it covers a late or lost one.
+    await recordOptOut(tx, tenantId, ended_at ? new Date(ended_at) : app.now());
+    return (await smsConsent(tx)) !== "given";
   });
 }
 
@@ -180,9 +209,10 @@ const hash = (value: unknown) =>
 export async function checkWake(
   app: App,
   connection: McpConnection,
-  { wakeId, attempt, until }: JobPayloads["check_wake"],
+  { wakeId, attempt, until, ...woken }: JobPayloads["check_wake"],
 ): Promise<void> {
-  const { tenantId, connectionId, ownerInstanceId } = connection;
+  const { tenantId, connectionId } = connection;
+  const instanceId = woken.instanceId ?? connection.ownerInstanceId;
   const job = {
     kind: "check_wake" as const,
     tenantId,
@@ -192,11 +222,11 @@ export async function checkWake(
     tx.select().from(wakes).where(eq(wakes.id, wakeId)),
   );
   if (!isDue(wake, job.kind, attempt) || !wake.wokenAt) return;
-  if (!ownerInstanceId)
+  if (!instanceId)
     return endWake(app, job, { status: "failed", reason: "not_linked" });
 
   const since = wake.wokenAt.getTime() - CLOCK_SKEW_MS;
-  const log = await readEvents(app, connection, ownerInstanceId);
+  const log = await readEvents(app, connection, instanceId);
   const recent = log.events.filter(
     (e) =>
       e.payload.wake === "context_updated" &&
@@ -220,15 +250,23 @@ export async function checkWake(
   if (waiting || !log.complete) {
     const next = new Date(now.getTime() + (log.complete ? CHECK_EVERY_MS : 1));
     return app.db.tenant(tenantId, (tx) =>
-      enqueueCheck(tx, connection, { wakeId, attempt }, next, until),
+      enqueueCheck(tx, connection, { wakeId, attempt }, next, {
+        ...{ until, instanceId },
+      }),
     );
   }
 
   const last = events.at(-1)?.payload;
   const reason = last?.reason ?? last?.decision ?? "no_turn";
   const turnId = last?.turn_id;
-  if (attempt >= MAX_ATTEMPTS)
+  if (attempt >= MAX_ATTEMPTS) {
+    // A paused agent takes a wake and runs no turn. Sent's event about the pause may be lost.
+    if (reason === "no_turn")
+      await app.db.tenant(tenantId, (tx) =>
+        enqueueAgentCheck(tx, connection, { key: wakeId, runAt: now }),
+      );
     return endWake(app, job, { status: "silent", reason, turnId });
+  }
   await app.db.tenant(tenantId, async (tx) => {
     if (!isDue(await lockWake(tx, tenantId, wakeId), job.kind, attempt)) return;
     await tx
@@ -339,6 +377,8 @@ export async function endWake(
         { wakeId, attempt },
       );
   });
+  // Someone who opted out isn't missing a reminder.
+  if (end.reason === "opted_out") return;
   if (ended && (end.status === "silent" || end.status === "failed")) {
     emitOpsAlert(app, {
       kind: "silent_reminder",

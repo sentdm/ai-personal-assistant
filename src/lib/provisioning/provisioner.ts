@@ -12,7 +12,6 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
 import type { App } from "@/lib/app";
-import { renderContext } from "@/lib/context";
 import {
   agents,
   provisions,
@@ -22,6 +21,7 @@ import {
 } from "@/lib/db/schema";
 import { createMcpToken, hashMcpToken } from "@/lib/mcp/auth";
 import { connectionById } from "@/lib/mcp/connections";
+import { ownerConversation, ownerIn } from "@/lib/owner-conversation";
 import type { SentClient } from "@/lib/sent/client";
 import { SentApiError } from "@/lib/sent/errors";
 import {
@@ -429,30 +429,14 @@ class Provisioner {
     const { db, now } = this.#app;
     const { connectionId, key } = this.#row;
     const connection = (await connectionById(db, connectionId))!;
-    const [user] = await db.system((tx) =>
-      tx
-        .select({ phone: users.phone })
-        .from(users)
-        .where(eq(users.id, connection.userId)),
-    );
-    const context = await renderContext(this.#app, connection);
-    const { created, existing } = await this.#write("owner", (write) =>
-      sent.instances.create(
-        agentId,
-        { instances: [{ phone_number: user!.phone, context }] },
-        write,
+    const body = await ownerConversation(this.#app, connection);
+    const owner = ownerIn(
+      await this.#write("owner", (write) =>
+        sent.instances.create(agentId, body, write),
       ),
     );
-    const [owner] = [...created, ...existing];
-    if (!owner?.contact_id) throw new Error("Sent named no owner contact.");
     await db.system(async (tx) => {
-      await tx
-        .update(agents)
-        .set({
-          ownerContactId: owner.contact_id,
-          ownerInstanceId: owner.instance_id,
-        })
-        .where(eq(agents.id, connectionId));
+      await tx.update(agents).set(owner).where(eq(agents.id, connectionId));
       await tx
         .update(provisions)
         .set({ finishedAt: now(), webhookSecret: null, mcpToken: null })

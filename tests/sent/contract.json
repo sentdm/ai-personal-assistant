@@ -117,6 +117,13 @@
       "bodyFields": []
     },
     {
+      "operation": "POST /v3/agents/{id}/resume",
+      "idempotencyKey": true,
+      "profileHeader": true,
+      "data": "typed",
+      "bodyFields": []
+    },
+    {
       "operation": "POST /v3/agents/{id}/stop",
       "idempotencyKey": true,
       "profileHeader": true,

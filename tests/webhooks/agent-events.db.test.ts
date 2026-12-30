@@ -31,9 +31,16 @@ async function jobsOf(person: Person) {
 async function deliver(
   person: Person,
   payload: object,
-  options: { id?: string; to?: string; secret?: string } = {},
+  options: {
+    id?: string;
+    to?: string;
+    secret?: string;
+    event?: string;
+    at?: Date;
+  } = {},
 ) {
   const { id = randomUUID(), to = person.connectionId } = options;
+  const { event = "message.received", at = new Date() } = options;
   const { webhook_secret } = await agentRow(person);
   const secret =
     options.secret ??
@@ -42,9 +49,9 @@ async function deliver(
       webhookSecretFor(person.connectionId),
     );
   const body = JSON.stringify({
-    field: "message",
-    event: "message.received",
-    timestamp: new Date().toISOString(),
+    field: event.split(".")[0],
+    event,
+    timestamp: at.toISOString(),
     payload: {
       account_id: person.accountId,
       sent_agent_id: person.sentAgentId,
@@ -153,4 +160,131 @@ it("stores no message text or phone number with the event", async () => {
   expect(rows.length).toBeGreaterThan(0);
   expect(JSON.stringify(rows)).not.toContain("hunter2");
   expect(JSON.stringify(rows)).not.toContain(person.phone);
+});
+
+/** The owner's conversation ended. */
+const ended = (person: Person, outcome: string, more: object = {}) => ({
+  agent_id: person.sentAgentId,
+  data: { kind: "ended", outcome },
+  ...more,
+});
+
+async function consentsOf(person: Person) {
+  const { rows } = await world.database.admin.query<{
+    version: string;
+    revoked_at: Date | null;
+  }>(
+    `select version, revoked_at from consents
+     where tenant_id = $1 order by granted_at`,
+    [person.tenantId],
+  );
+  return rows;
+}
+
+const consent = (person: Person) =>
+  world.database.admin.query(
+    `insert into consents (tenant_id, channel, version, granted_at)
+     values ($1, 'sms', 'v1', $2)`,
+    [person.tenantId, world.now],
+  );
+
+const instancesOf = (person: Person) =>
+  world.stub.instances(person.sentAgentId);
+
+it("opens a new conversation when Sent ends the owner's", async () => {
+  const person = await maya();
+  await person.text("Hi");
+  const { owner_instance_id: first } = await agentRow(person);
+  world.stub.endConversation(person.sentAgentId, first, "failed");
+  await world.settle();
+  // One that ends right after it starts waits, so this can't go round in circles.
+  expect((await agentRow(person)).owner_instance_id).toBe(first);
+
+  world.pass(10 * 60_000);
+  await world.settle();
+  const { owner_instance_id: second } = await agentRow(person);
+  expect(instancesOf(person).map((i) => [i.id, i.state])).toEqual([
+    [first, "ended"],
+    [second, "waiting"],
+  ]);
+  expect(await person.text("Still there?")).toEqual(["ok"]);
+});
+
+it("doesn't take the end of the owner's older conversation for a stranger's", async () => {
+  const person = await maya();
+  await person.text("Hi");
+  const [own] = instancesOf(person);
+  await deliver(
+    person,
+    ended(person, "expired", {
+      sent_instance_id: "older",
+      contact_id: own!.contactId,
+    }),
+    { event: "agent.activity" },
+  );
+  expect((await person.call("reminder_list")).isError).toBe(false);
+  expect(await jobsOf(person)).toEqual([]);
+
+  await deliver(
+    person,
+    ended(person, "expired", { sent_instance_id: "theirs", contact_id: "c9" }),
+    { event: "agent.activity" },
+  );
+  expect((await person.call("reminder_list")).isError).toBe(true);
+});
+
+it("records an opt-out, and texts again only after an opt-in", async () => {
+  const person = await maya();
+  await consent(person);
+  await person.text("Hi");
+  world.pass(1_000);
+  await person.text(" stop\n");
+  world.pass(60 * 60_000);
+  await world.settle();
+  expect(await consentsOf(person)).toMatchObject([
+    { version: "v1", revoked_at: expect.any(Date) },
+  ]);
+  expect(instancesOf(person).map((i) => i.state)).toEqual(["ended"]);
+
+  await person.text("START");
+  expect(await consentsOf(person)).toMatchObject([
+    { version: "v1", revoked_at: expect.any(Date) },
+    { version: "keyword", revoked_at: null },
+  ]);
+  expect(instancesOf(person).map((i) => i.state)).toEqual(["ended", "waiting"]);
+  expect(await person.text("Hi again")).toEqual(["ok"]);
+});
+
+it("sorts opt-outs and opt-ins by when they happened, not when they arrive", async () => {
+  const [left, back] = [await maya(), await maya()];
+  const at = (minutes: number) =>
+    new Date(world.now.getTime() + minutes * 60_000);
+  const say = (person: Person, text: string, minutes: number) =>
+    deliver(
+      person,
+      { inbound_number: person.phone, text },
+      { at: at(minutes) },
+    );
+  await consent(left);
+  await say(left, "STOP", 2);
+  await say(left, "START", 1);
+  expect((await consentsOf(left)).map((c) => c.revoked_at !== null)).toEqual([
+    true,
+  ]);
+
+  await consent(back);
+  await say(back, "START", 2);
+  await say(back, "STOP", 1);
+  expect((await consentsOf(back)).map((c) => c.revoked_at !== null)).toEqual([
+    true,
+    false,
+  ]);
+});
+
+it("doesn't take a sentence for an opt-out", async () => {
+  const person = await maya();
+  await consent(person);
+  world.pass(1_000);
+  expect(await person.text("Stop reminding me about Ana")).toEqual(["ok"]);
+  expect(await consentsOf(person)).toMatchObject([{ revoked_at: null }]);
 });

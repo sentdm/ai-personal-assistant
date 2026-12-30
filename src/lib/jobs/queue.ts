@@ -12,13 +12,21 @@ export interface JobPayloads {
   /** `key` is the ID of the change that made the context out of date. */
   refresh_context: { connectionId: string; key: string };
   send_wake: { connectionId: string; wakeId: string; attempt: number };
-  /** `until` is when to stop waiting for the turn. */
+  /**
+   * `until` is when to stop waiting for the turn. `instanceId` is the conversation that was
+   * woken, which may have ended and been replaced since.
+   */
   check_wake: {
     connectionId: string;
     wakeId: string;
     attempt: number;
     until: string;
+    instanceId?: string;
   };
+  /** `alerted` means the operator already knows that this agent is down. */
+  check_agent: { connectionId: string; alerted: boolean };
+  /** `instanceId` is the owner's conversation that ended. */
+  reopen_owner: { connectionId: string; instanceId: string };
   provision_agent: { provisionKey: string; appUrl: string };
   /** `profileRowId` is ours, from `sender_profiles`. */
   profile_deletion_due: { profileRowId: string; daysOverdue: number };

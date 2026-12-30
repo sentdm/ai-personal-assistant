@@ -232,10 +232,12 @@ const spendSchema = z.looseObject({
 });
 
 export const guardrailsSchema = z.looseObject({
+  /** The agent's own status, such as `live` or `paused`. */
   status: text,
   overall_spend_cap_usd: usd,
   overall_spend_cap_period: text,
   contact_spend_cap_usd: usd,
+  /** `spend_cap` when the overall cap caused the pause. */
   pause_reason: text,
   can_resume_spend: z.boolean().nullish(),
   /** False means the totals leave out custom runtime rates. */
@@ -268,6 +270,8 @@ export const instanceSchema = z.looseObject({
   contact_id: id,
   /** `pending`, `waiting`, `active` and `ended` were seen. Treat any other as open. */
   state: id,
+  /** Once ended: goal_reached, opted_out, handed_off, failed, expired, stopped or call_ended. */
+  outcome: text,
   ended_at: text,
 });
 

@@ -108,8 +108,8 @@ it("tries again when Sent accepted the wake but no turn ran", async () => {
   });
 });
 
-it("sends nothing after access ends, and gives up on an ended conversation", async () => {
-  const [person, other] = [await maya(), await maya()];
+it("sends nothing after access ends", async () => {
+  const person = await maya();
   const before = world.stub.outbox.length;
   const connection = (await connectionById(world.app.db, person.connectionId))!;
   await world.database.admin.query(
@@ -120,15 +120,55 @@ it("sends nothing after access ends, and gives up on an ended conversation", asy
     requestWake(tx, connection, { instruction: "Hello?", now: world.now }),
   );
   await world.settle();
+  expect(world.stub.outbox.length).toBe(before);
+});
 
-  const [instance] = world.stub.instances(other.sentAgentId);
-  await other.sent.instances.end(other.sentAgentId, instance!.id);
-  await wake(other);
-  expect(await wakeRow(other)).toMatchObject({
-    status: "failed",
-    reason: "instance_ended",
+it("opens a new conversation when the owner's has ended, and wakes the agent there", async () => {
+  const person = await maya();
+  const [first] = world.stub.instances(person.sentAgentId);
+  world.stub.endConversation(person.sentAgentId, first!.id, "goal_reached");
+  await wake(person);
+  await checkTime();
+  expect(await wakeRow(person)).toMatchObject({
+    status: "messaged",
+    attempts: 1,
+  });
+  const [, second, ...more] = world.stub.instances(person.sentAgentId);
+  expect(more).toEqual([]);
+  expect(second!.state).toBe("waiting");
+  // The owner check has to know the new one, or every tool would refuse.
+  expect((await person.call("reminder_list")).isError).toBe(false);
+});
+
+it("credits a turn whose conversation ended right after it", async () => {
+  const person = await maya();
+  const [first] = world.stub.instances(person.sentAgentId);
+  // The conversation has to be old enough to be reopened at once.
+  world.pass(11 * 60_000);
+  await wake(person);
+  world.stub.endConversation(person.sentAgentId, first!.id, "goal_reached");
+  await world.settle();
+  expect(world.stub.instances(person.sentAgentId)).toHaveLength(2);
+  const before = world.stub.outbox.length;
+  await checkTime();
+  expect(await wakeRow(person)).toMatchObject({
+    status: "messaged",
+    attempts: 1,
   });
   expect(world.stub.outbox.length).toBe(before);
+});
+
+it("doesn't wake or reopen for an owner who opted out", async () => {
+  const person = await maya();
+  await person.text("Stop ");
+  const before = world.stub.outbox.length;
+  await wake(person);
+  expect(await wakeRow(person)).toMatchObject({
+    status: "failed",
+    reason: "opted_out",
+  });
+  expect(world.stub.outbox.length).toBe(before);
+  expect(world.stub.instances(person.sentAgentId)).toHaveLength(1);
 });
 
 it("wakes for one job at a time, and credits each turn once", async () => {

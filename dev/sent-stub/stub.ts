@@ -46,6 +46,7 @@ interface Instance {
   id: string;
   contactId: string;
   state: "pending" | "waiting" | "active" | "ended";
+  outcome: string | null;
   openedBy: "contact" | null;
   context: Json;
   createdAt: Date;
@@ -99,7 +100,12 @@ interface Agent {
   definition: Json;
   /** The definition of each deployed version, the first one at 0. */
   versions: Json[];
-  status: "draft" | "live" | "stopped";
+  status: "draft" | "live" | "paused" | "stopped";
+  pauseReason: string | null;
+  /** Whether this month's spend is at the cap, so a resume is refused. */
+  atCap: boolean;
+  /** Turns that wait for a paused agent to be live again. */
+  held: (() => void)[];
   changed: boolean;
   version: number;
   capUsd: number;
@@ -299,8 +305,32 @@ export class SentStub {
       sent_instance_id: (instance ?? ended)?.id ?? null,
     });
     if (!instance) return;
+    // By contract a keyword ends the conversation, and the agent gets no turn for it.
+    if (text.trim().toUpperCase() === "STOP")
+      return this.#end(agent, instance, "opted_out", "system");
     instance.history.push({ from: "contact", text });
-    this.#track(this.#runTurn(agent, instance, "message_received"));
+    this.#startTurn(agent, instance, "message_received");
+  }
+
+  /** Sent pauses an agent by itself at the spend cap. Without a reason, somebody paused it. */
+  pause(agentId: string, reason: "spend_cap" | null = "spend_cap"): void {
+    const agent = this.#agent(agentId);
+    agent.pauseReason = reason;
+    agent.atCap = reason === "spend_cap";
+    this.#setStatus(agent, "paused");
+  }
+
+  /** The month is over. By contract this doesn't start the agent again. */
+  resetSpend(agentId: string): void {
+    this.#agent(agentId).atCap = false;
+  }
+
+  /** Sent ends a conversation by itself too, for any of the reasons it documents. */
+  endConversation(agentId: string, instanceId: string, outcome: string): void {
+    const agent = this.#agent(agentId);
+    const instance = agent.instances.find((i) => i.id === instanceId);
+    if (!instance) throw new HttpError(404, "RESOURCE_001", "No such instance");
+    this.#end(agent, instance, outcome, "system");
   }
 
   /** Resolves once every turn and webhook has finished. */
@@ -558,12 +588,19 @@ export class SentStub {
         if (!saved) throw new HttpError(404, "RESOURCE_001", "No such version");
         return ok({ number: Number(itemId), ...saved });
       }
+      case "POST agents :agent resume":
+        if (agent.status !== "paused")
+          throw new HttpError(409, "CONFLICT_025", "The agent isn't paused");
+        if (agent.atCap)
+          throw new HttpError(409, "CONFLICT_023", "Still at the spend cap");
+        this.#setStatus(agent, "live");
+        return ok(this.#describe(agent));
       case "POST agents :agent stop":
-        agent.status = "stopped";
+        this.#setStatus(agent, "stopped");
         return ok(this.#describe(agent));
       case "DELETE agents :agent":
-        if (agent.status === "live")
-          throw new HttpError(409, "CONFLICT_001", "Stop the agent first");
+        if (agent.status === "live" || agent.status === "paused")
+          throw new HttpError(409, "CONFLICT_025", "Stop the agent first");
         this.#agents.delete(agent.id);
         return ok({
           ...{ id: agent.id, deleted: true },
@@ -583,6 +620,8 @@ export class SentStub {
         return ok({ ...body });
       case "GET agents :agent guardrails":
         return ok({
+          ...{ status: agent.status, pause_reason: agent.pauseReason },
+          can_resume_spend: !agent.atCap,
           overall_spend_cap_usd: agent.capUsd,
           overall_spend_cap_period: agent.capPeriod,
         });
@@ -595,10 +634,12 @@ export class SentStub {
             "CONFLICT_025",
             "Nothing to deploy: the draft is the version that runs.",
           );
+        if (agent.atCap)
+          throw new HttpError(409, "CONFLICT_023", "Still at the spend cap");
         agent.changed = false;
-        agent.status = "live";
         agent.version += 1;
         agent.versions.push(pick(agent.definition, CONFIG_SECTIONS));
+        this.#setStatus(agent, "live");
         return ok(this.#describe(agent));
       case "POST agents :agent mcp-servers":
         return ok(await this.#registerServer(agent, body), 201);
@@ -638,7 +679,7 @@ export class SentStub {
         target.context = (body.context as Json) ?? target.context;
         if (target.state !== "ended" && body.wake === true) {
           if (this.faults.missWakes > 0) this.faults.missWakes -= 1;
-          else this.#track(this.#runTurn(agent, target, "context_updated"));
+          else this.#startTurn(agent, target, "context_updated");
         }
         return ok(this.#describeInstance(agent, target, true));
       }
@@ -648,20 +689,42 @@ export class SentStub {
           this.faults.failStops -= 1;
           throw new HttpError(503, "SERVICE_001", "Try again");
         }
-        if (target.state !== "ended") {
-          target.state = "ended";
-          target.endedAt = this.#now();
-          this.#activity(agent, target, {
-            kind: "ended",
-            reason: "customer",
-            outcome: "stopped",
-          });
-        }
+        this.#end(agent, target, "stopped", "customer");
         return new Response(null, { status: 204 });
       }
       default:
         throw new HttpError(404, "NOT_FOUND", `The stub has no ${route}`);
     }
+  }
+
+  #setStatus(agent: Agent, status: Agent["status"]): void {
+    const from = agent.status;
+    agent.status = status;
+    this.#emit(agent, "agent", "agent.status", {
+      ...{ agent_id: agent.id, occurred_at: this.#now().toISOString() },
+      // By contract a pause comes without its reason.
+      data: { status, from },
+    });
+    if (status !== "live") return;
+    agent.pauseReason = null;
+    for (const start of agent.held.splice(0)) start();
+  }
+
+  /** One that has ended keeps the outcome it had. */
+  #end(
+    agent: Agent,
+    instance: Instance,
+    outcome: string,
+    reason: string,
+  ): void {
+    if (instance.state === "ended") return;
+    instance.state = "ended";
+    instance.outcome = outcome;
+    instance.endedAt = this.#now();
+    this.#activity(agent, instance, {
+      ...{ kind: "ended", reason, outcome },
+      started_at: instance.createdAt.toISOString(),
+    });
   }
 
   #now(): Date {
@@ -682,6 +745,7 @@ export class SentStub {
       profile_id: agent.profileId,
       name: agent.definition.name,
       status: agent.status,
+      pause_reason: agent.pauseReason,
       version: agent.version ? { number: agent.version, label: null } : null,
       draft: { has_changes: agent.changed },
       basics: agent.definition.basics,
@@ -722,6 +786,9 @@ export class SentStub {
       definition: this.#definitionFrom(profile, body),
       versions: [],
       status: "draft",
+      pauseReason: null,
+      atCap: false,
+      held: [],
       changed: true,
       version: 0,
       capUsd: 1000,
@@ -798,6 +865,7 @@ export class SentStub {
       id: randomUUID(),
       contactId,
       state: "waiting",
+      outcome: null,
       openedBy: null,
       context,
       createdAt: this.#now(),
@@ -842,7 +910,7 @@ export class SentStub {
       opened_by: instance.openedBy,
       state: instance.state,
       waiting_on: "contact",
-      outcome: instance.state === "ended" ? "stopped" : null,
+      outcome: instance.outcome,
       created_at: instance.createdAt.toISOString(),
       ended_at: instance.endedAt?.toISOString() ?? null,
       ...(full && { context: instance.context }),
@@ -873,6 +941,13 @@ export class SentStub {
   }
 
   // Turns ----------------------------------------------------------------
+
+  /** By contract a paused agent takes texts and wakes, and answers when it is live again. */
+  #startTurn(agent: Agent, instance: Instance, cause: Turn["cause"]): void {
+    const start = () => this.#track(this.#runTurn(agent, instance, cause));
+    if (agent.status === "paused") agent.held.push(start);
+    else start();
+  }
 
   async #runTurn(
     agent: Agent,

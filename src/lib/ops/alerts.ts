@@ -32,6 +32,13 @@ export type OpsAlert =
       reason: string;
     }
   | {
+      /** An agent that should be live isn't, so its owner gets no answers. */
+      kind: "agent_down";
+      tenantId: string;
+      status: string;
+      reason: string;
+    }
+  | {
       /** A departed tenant's Sender Profile has cooled off. Run `npm run profiles:delete`. */
       kind: "profile_deletion_due";
       tenantId: string;

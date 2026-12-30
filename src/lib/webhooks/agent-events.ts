@@ -1,12 +1,15 @@
 import "server-only";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
+import { enqueueAgentCheck } from "@/lib/agent-health";
 import type { App } from "@/lib/app";
 import { settleReply } from "@/lib/approvals/settle";
+import { consentKeyword, recordOptIn, recordOptOut } from "@/lib/consent";
 import type { Tx } from "@/lib/db/client";
 import { agents, tenants, users, webhookEvents } from "@/lib/db/schema";
 import { enqueueStop } from "@/lib/jobs/queue";
 import { recordStrangerCooldown } from "@/lib/mcp/owner-check";
+import { enqueueReopen } from "@/lib/owner-conversation";
 import { handleSentWebhook } from "@/lib/sent/webhook-handler";
 import type { SentEvent } from "@/lib/sent/webhooks";
 import { addressesIn, rememberAddresses } from "@/lib/web/provenance";
@@ -90,7 +93,17 @@ const receivedSchema = z.looseObject({
 });
 
 const activitySchema = z.looseObject({
-  data: z.looseObject({ kind: z.string().nullish() }).nullish(),
+  contact_id: z.string().nullish(),
+  data: z.looseObject({
+    kind: z.string().nullish(),
+    /** Why a conversation ended. */
+    outcome: z.string().nullish(),
+    started_at: z.string().nullish(),
+  }),
+});
+
+const statusSchema = z.looseObject({
+  data: z.looseObject({ status: z.string() }),
 });
 
 /**
@@ -129,16 +142,52 @@ async function store(
     if (added.length === 0) return;
     if (event.event === "message.received" && instanceId)
       await received(app, tx, row, event, instanceId);
-    if (
-      event.event === "agent.activity" &&
-      instanceId &&
-      instanceId !== agent.ownerInstanceId
-    ) {
-      const activity = activitySchema.safeParse(event.payload);
-      if (activity.success && activity.data.data?.kind === "ended")
-        await recordStrangerCooldown(tx, agent.id, app.now());
+    if (event.event === "agent.activity" && instanceId)
+      await activity(app, tx, row, event, instanceId);
+    if (event.event === "agent.status" && row.active) {
+      const status = statusSchema.safeParse(event.payload);
+      // The event doesn't say why an agent was paused, so the job reads that from Sent.
+      if (status.success && status.data.data.status !== "live")
+        await enqueueAgentCheck(
+          tx,
+          { connectionId: agent.id, tenantId: agent.tenantId },
+          { key: deliveryId, runAt: app.now() },
+        );
     }
   });
+}
+
+/** A conversation that ended was a stranger's, or it was the owner's and they need a new one. */
+async function activity(
+  app: App,
+  tx: Tx,
+  { agent, active }: AgentRow,
+  event: SentEvent,
+  instanceId: string,
+): Promise<void> {
+  const parsed = activitySchema.safeParse(event.payload);
+  if (!parsed.success || parsed.data.data.kind !== "ended") return;
+  const { contact_id, data } = parsed.data;
+  const current = instanceId === agent.ownerInstanceId;
+  const isOwner = contact_id ? contact_id === agent.ownerContactId : current;
+  if (!isOwner) return recordStrangerCooldown(tx, agent.id, app.now());
+  if (data.outcome === "opted_out")
+    return recordOptOut(tx, agent.tenantId, timeOf(event, app));
+  if (!current || !active) return;
+  const startedAt = new Date(data.started_at ?? NaN);
+  await enqueueReopen(
+    tx,
+    { connectionId: agent.id, tenantId: agent.tenantId },
+    instanceId,
+    app.now(),
+    Number.isNaN(startedAt.getTime()) ? undefined : startedAt,
+  );
+}
+
+/** When it happened. A delivery can be hours late. */
+function timeOf(event: SentEvent, app: App): Date {
+  const at = new Date(event.timestamp);
+  return Number.isNaN(at.getTime()) ? app.now() : at;
 }
 
 async function received(
@@ -165,6 +214,9 @@ async function received(
     }
     return;
   }
+  const keyword = consentKeyword(text ?? "");
+  if (keyword === "opt_out")
+    return recordOptOut(tx, tenantId, timeOf(event, app));
   if (!active) return;
 
   // The first text links the owner. A later new instance means theirs was replaced.
@@ -178,6 +230,11 @@ async function received(
         ...(instanceId !== agent.ownerInstanceId && { eventsCursor: null }),
       })
       .where(eq(agents.id, connectionId));
+  if (keyword === "opt_in") {
+    await recordOptIn(tx, tenantId, timeOf(event, app));
+    // Opting out ended their conversation. This finds it, or opens another.
+    return enqueueReopen(tx, { connectionId, tenantId }, instanceId, now);
+  }
   if (!text) return;
   await rememberAddresses(
     tx,

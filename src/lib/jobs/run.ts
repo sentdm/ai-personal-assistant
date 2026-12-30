@@ -1,4 +1,5 @@
 import "server-only";
+import { checkAgent, enqueueNextCheck } from "@/lib/agent-health";
 import type { App } from "@/lib/app";
 import {
   executeAction,
@@ -10,6 +11,7 @@ import { refreshContext } from "@/lib/context";
 import { accountOfAgent, connectionById } from "@/lib/mcp/connections";
 import { recordStrangerCooldown } from "@/lib/mcp/owner-check";
 import { emitOpsAlert } from "@/lib/ops/alerts";
+import { reopenOwner } from "@/lib/owner-conversation";
 import { isDeletionDue } from "@/lib/provisioning/profile-pool";
 import { runProvisionJob } from "@/lib/provisioning/signup";
 import { fireReminder } from "@/lib/reminders";
@@ -96,6 +98,12 @@ async function runJob(app: App, job: Job): Promise<void> {
         : endWake(app, job, { status: "failed", reason: "access_ended" });
     case "fire_reminder":
       return fireReminder(app, job.tenantId, connection, job.payload);
+    case "check_agent":
+      return connection && checkAgent(app, connection, job.id, job.payload);
+    case "reopen_owner":
+      if (connection)
+        await reopenOwner(app, connection, job.payload.instanceId);
+      return;
   }
 }
 
@@ -114,4 +122,14 @@ async function giveUp(app: App, job: Job): Promise<void> {
     );
   if (job.kind === "send_wake" || job.kind === "check_wake")
     await endWake(app, job, { status: "failed", reason: "gave_up" });
+  // Without this, one bad minute at Sent would leave a paused agent paused for good.
+  if (job.kind === "check_agent")
+    await app.db.tenant(job.tenantId, (tx) =>
+      enqueueNextCheck(
+        tx,
+        { connectionId: job.payload.connectionId, tenantId: job.tenantId },
+        app.now(),
+        job.payload.alerted,
+      ),
+    );
 }
