@@ -10,7 +10,7 @@ import type { Database, Tx } from "@/lib/db/client";
 import { senderProfiles, waitlist } from "@/lib/db/schema";
 import { enqueue } from "@/lib/jobs/queue";
 import type { SentClient } from "@/lib/sent/client";
-import { SentApiError } from "@/lib/sent/errors";
+import { shortReason } from "@/lib/sent/errors";
 import { isProtectedNumber } from "@/lib/sent/guard";
 import type { Vault } from "@/lib/vault";
 
@@ -99,7 +99,7 @@ export async function checkWaitingProfiles(
     (await waiting).map(async ({ id, sentProfileId }) => {
       const found = await numberOf(app, sentProfileId!, isProtected, signal)
         // A failed read says nothing about the profile. The next check asks again.
-        .catch((error: unknown) => ({ why: reasonOf(error) }));
+        .catch((error: unknown) => ({ why: shortReason(error) }));
       if ("why" in found) {
         result.waiting.push({ rowId: id, why: found.why });
         return;
@@ -152,12 +152,6 @@ async function numberOf(
   const missing = (account_items ?? []).map((i) => i.name).join(", ");
   return { why: `It can't run agents yet: ${missing}.` };
 }
-
-/** Never the message, which can quote what was sent. */
-const reasonOf = (error: unknown) =>
-  error instanceof SentApiError
-    ? `Sent refused: ${error.status} ${error.code ?? ""}`.trim()
-    : `Couldn't ask Sent: ${error instanceof Error ? error.name : "error"}.`;
 
 /**
  * Take one free profile for the tenant, or the one they already hold. Undefined means none is

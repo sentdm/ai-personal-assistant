@@ -52,7 +52,7 @@ When your Sent account also hosts agents or numbers that aren't part of this pro
 - `npm run doctor` — offline diagnostic check of Node, env schema, and Postgres (`-- --check-sent` tests `SENT_DM_API_KEY` read-only auth).
 - `npm run local`, then `npm run chat -- --as maya|sam|stranger` — interactive local chat (requires `ANTHROPIC_API_KEY`).
 - `npm run db:generate -- --name <change>` — generate a Drizzle migration after changing `src/lib/db/schema.ts`.
-- `npm run profiles:check`, `profiles:save-template`, `profiles:fill`, `profiles:delete` — live pool commands. Run them only when the user asks.
+- `npm run profiles:check`, `profiles:save-template`, `profiles:fill`, `profiles:delete`, `agents:upgrade` — live operator commands. Run them only when the user asks.
 - `npm run db:migrate` — apply migrations; `npm run worker` — run the standalone job worker.
 
 ## Adding a tool
@@ -61,7 +61,7 @@ When your Sent account also hosts agents or numbers that aren't part of this pro
 2. Declare capabilities in `prepare`. Any action that reaches other people must include a capability that `v1Policy()` answers with `"ask"`.
 3. Make `write` safe to execute twice with the same `writeId`. Throw `ToolError` only when nothing was written.
 4. Wrap third-party / external content in `wrapUntrusted`.
-5. Add test arguments in `tests/isolation/every-tool.db.test.ts` and document the tool in `config/agent-v1/` (use `<!-- if tool_name -->` / `<!-- unless tool_name -->` for conditional lines).
+5. Add test arguments in `tests/isolation/every-tool.db.test.ts` and document the tool in `config/agent-v1/` (use `<!-- if tool_name -->` / `<!-- unless tool_name -->` for conditional lines). Users who already have an agent get it only after `npm run agents:upgrade`.
 
 Any new table with `tenant_id` must enable the `ownRows()` policy and `FORCE ROW LEVEL SECURITY` in a migration.
 

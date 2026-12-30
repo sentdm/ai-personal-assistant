@@ -86,7 +86,7 @@ async function crashAt(n: number, fault: Fault, forget: boolean) {
   const [only, ...others] = await named(key);
   expect(others).toHaveLength(0);
   expect(only).toMatchObject({
-    ...{ status: "live", version: 1, capUsd: 10, capPeriod: "monthly" },
+    ...{ status: "live", capUsd: 10, capPeriod: "monthly" },
     mcp: { status: "connected", granted: [...world.app.tools.keys()].sort() },
   });
   expect(only!.instances).toHaveLength(1);

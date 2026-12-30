@@ -178,7 +178,10 @@ export function noFaults(): Faults {
 /** What a template keeps. It leaves out the name, the numbers and the MCP servers. */
 const TEMPLATE_SECTIONS = ["basics", "models", "skills", "limits"];
 /** What GET …/draft and …/versions/{number} show. */
-const CONFIG_SECTIONS = [...TEMPLATE_SECTIONS, "channels", "webhooks"];
+const CONFIG_SECTIONS = [
+  ...TEMPLATE_SECTIONS,
+  ...["channels", "webhooks", "connected_mcp_servers"],
+];
 const pick = (from: Json, keys: string[]): Json =>
   structuredClone(
     Object.fromEntries(keys.filter((k) => k in from).map((k) => [k, from[k]])),
@@ -643,8 +646,7 @@ export class SentStub {
         if (agent.atCap)
           throw new HttpError(409, "CONFLICT_023", "Still at the spend cap");
         agent.changed = false;
-        agent.version += 1;
-        agent.versions.push(pick(agent.definition, CONFIG_SECTIONS));
+        this.#addVersion(agent, agent.definition);
         this.#setStatus(agent, "live");
         return ok(this.#describe(agent));
       case "POST agents :agent mcp-servers":
@@ -662,11 +664,21 @@ export class SentStub {
         if (agent.mcp?.id !== itemId)
           throw new HttpError(404, "RESOURCE_001", "No such server");
         agent.mcp = undefined;
+        delete agent.definition.connected_mcp_servers;
         // Seen live on 2026-12-30. The contract says 200 with `data`.
         return new Response(null, { status: 204 });
       case "PUT agents :agent mcp-servers :item grant":
-        agent.mcp!.granted = body.tools as string[];
-        agent.changed = true;
+        agent.definition.connected_mcp_servers = [
+          { server_id: agent.mcp!.id, tools: body.tools },
+        ];
+        if (agent.status === "draft") {
+          agent.mcp!.granted = body.tools as string[];
+          agent.changed = true;
+        } else
+          this.#addVersion(agent, {
+            ...agent.versions.at(-1),
+            connected_mcp_servers: agent.definition.connected_mcp_servers,
+          });
         return ok({ id: agent.id, version: null, spec: null });
       case "GET agents :agent instances":
         return this.#listInstances(agent, url, ok);
@@ -701,6 +713,16 @@ export class SentStub {
       default:
         throw new HttpError(404, "NOT_FOUND", `The stub has no ${route}`);
     }
+  }
+
+  /** From now on the agent runs this, with the tools it names. */
+  #addVersion(agent: Agent, definition: Json): void {
+    agent.version += 1;
+    agent.versions.push(pick(definition, CONFIG_SECTIONS));
+    const [server] = asList(definition.connected_mcp_servers) as {
+      tools?: string[];
+    }[];
+    if (agent.mcp && server) agent.mcp.granted = server.tools ?? [];
   }
 
   #setStatus(agent: Agent, status: Agent["status"]): void {

@@ -122,6 +122,10 @@ export const createdSenderProfileSchema = senderProfileSchema.extend({
   api_key: text,
 });
 
+const connectedServers = z
+  .array(z.looseObject({ server_id: id, tools: z.array(z.string()).nullish() }))
+  .nullish();
+
 export const agentSchema = z.looseObject({
   id,
   profile_id: text,
@@ -141,11 +145,7 @@ export const agentSchema = z.looseObject({
       templates_on_demand: z.boolean().nullish(),
     })
     .nullish(),
-  connected_mcp_servers: z
-    .array(
-      z.looseObject({ server_id: id, tools: z.array(z.string()).nullish() }),
-    )
-    .nullish(),
+  connected_mcp_servers: connectedServers,
 });
 
 /**
@@ -165,6 +165,14 @@ export const agentConfigSchema = z.looseObject({
       }),
     )
     .nullish(),
+  models: z
+    .looseObject({
+      orchestrator: z
+        .looseObject({ provider: text, model: text, key_source: text })
+        .nullish(),
+    })
+    .nullish(),
+  connected_mcp_servers: connectedServers,
   /** Not in the prose, but a template carries them. */
   webhooks: z.array(z.unknown()).nullish(),
 });

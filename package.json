@@ -35,7 +35,8 @@
     "profiles:check": "tsx --env-file=.env.local --conditions=react-server scripts/phase4/check.ts",
     "profiles:save-template": "tsx --env-file=.env.local --conditions=react-server scripts/phase4/save-template.ts",
     "profiles:fill": "tsx --env-file=.env.local --conditions=react-server scripts/phase4/fill.ts",
-    "profiles:delete": "tsx --env-file=.env.local --conditions=react-server scripts/phase4/delete-expired.ts"
+    "profiles:delete": "tsx --env-file=.env.local --conditions=react-server scripts/phase4/delete-expired.ts",
+    "agents:upgrade": "tsx --env-file=.env.local --conditions=react-server scripts/phase4/upgrade.ts"
   },
   "dependencies": {
     "better-auth": "^1.7.32",

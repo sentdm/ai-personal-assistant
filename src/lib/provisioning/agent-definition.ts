@@ -11,6 +11,15 @@ import { join } from "node:path";
 import type { AgentDefinition, AgentSkill } from "@/lib/sent/types";
 import { TOOLS } from "@/lib/tools";
 
+/** The model every assistant uses, on Sent's own key. */
+const MODELS = {
+  orchestrator: {
+    provider: "anthropic",
+    model: "claude-sonnet-5-6",
+    key_source: "sent",
+  },
+} satisfies AgentDefinition["models"];
+
 const ROOT = "config/agent-v1";
 const MARKER = / *<!-- (if|unless) (\w+) -->$/;
 
@@ -64,7 +73,8 @@ function readSkill(folder: string, offered: Offered): AgentSkill | undefined {
     : { id: name, name, description, markdown };
 }
 
-export function loadAgentDefinition(offered: Offered): AgentDefinition {
+/** What signup gives a new agent, and an upgrade gives the ones that already run. */
+export function loadAgentDefinition(offered: Offered) {
   const goal = forTools(readFileSync(join(ROOT, "goal.md"), "utf8"), offered);
   const missing = missingTools(goal, offered);
   // Unlike a skill, the goal can't be left out.
@@ -79,9 +89,30 @@ export function loadAgentDefinition(offered: Offered): AgentDefinition {
       // Approvals happen in our broker. Sent's own setting stops every message too.
       decisions: "auto",
     },
+    models: MODELS,
     skills: readdirSync(join(ROOT, "skills"))
       .sort()
       .map((folder) => readSkill(folder, offered))
       .filter((skill) => skill !== undefined),
-  };
+  } satisfies AgentDefinition;
 }
+
+// Comparing with what Sent reports ----------------------------------------
+
+/** Sent may trim a text or change its line ends. Nothing else should differ. */
+export const tidy = (text: string | null | undefined) =>
+  (text ?? "").replaceAll("\r\n", "\n").trim();
+
+/** Each skill as one string, in a fixed order. Left without its ID, which Sent may replace. */
+export const skillTexts = (
+  skills:
+    | { name: string; description?: string | null; markdown: string }[]
+    | null
+    | undefined,
+) =>
+  (skills ?? [])
+    .map((s) => JSON.stringify([s.name, tidy(s.description), tidy(s.markdown)]))
+    .sort();
+
+export const sameList = (a: readonly string[], b: readonly string[]) =>
+  JSON.stringify(a) === JSON.stringify(b);

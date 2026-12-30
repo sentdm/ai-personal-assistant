@@ -268,13 +268,6 @@ async function setUpAgent(
         numbers_on_demand: false,
         templates_on_demand: false,
       },
-      models: {
-        orchestrator: {
-          provider: "anthropic",
-          model: "claude-sonnet-5-6",
-          key_source: "sent",
-        },
-      },
       limits: { lifetime: { type: "continuous" } },
     },
   });

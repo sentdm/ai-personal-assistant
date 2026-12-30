@@ -34,6 +34,7 @@ import {
 import type { WriteOptions } from "@/lib/sent/transport";
 import type { CreateAgentRequest } from "@/lib/sent/types";
 import { webhookSecretFor } from "@/lib/webhooks/agent-events";
+import { sameList, skillTexts, tidy } from "./agent-definition";
 
 /** Sent's own default is $1,000 a month. */
 export const SPEND_CAP = {
@@ -517,24 +518,6 @@ function sendsOnlyFrom(
     !others.some((k) => k.sender_id && senderIds.includes(k.sender_id))
   );
 }
-
-/** Sent may trim a text or change its line ends. Nothing else should differ. */
-const tidy = (text: string | null | undefined) =>
-  (text ?? "").replaceAll("\r\n", "\n").trim();
-
-/** Each skill as one string, in a fixed order. Left without its ID, which Sent may replace. */
-const skillTexts = (
-  skills:
-    | { name: string; description?: string | null; markdown: string }[]
-    | null
-    | undefined,
-) =>
-  (skills ?? [])
-    .map((s) => JSON.stringify([s.name, tidy(s.description), tidy(s.markdown)]))
-    .sort();
-
-const sameList = (a: string[], b: string[]) =>
-  JSON.stringify(a) === JSON.stringify(b);
 
 /** Nobody has seen this response yet, so accept a bare list or `items` and nothing else. */
 function mcpServersIn(data: unknown): McpServer[] {

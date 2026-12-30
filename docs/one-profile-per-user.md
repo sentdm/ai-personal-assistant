@@ -38,8 +38,8 @@ Register the campaign on the **organization**. Campaigns pass down to profiles, 
 
 A profile can't inherit a number, and the API can't move one to it. Numbers you buy for the organization also use up the campaign's 49 places. So we create profiles ahead of time, each with its one number, and signup takes a whole profile.
 
-- **The powerful key stays off the server.** Creating a profile needs an organization key with the `admin` role, which can also delete every profile. An operator runs the pool scripts. The server holds only profile keys, encrypted.
-- **Numbers can take a while.** On 2026-12-30 we ordered 48. The first was ready in 5 seconds, nine were ready within 5 minutes, and the other 39 were still waiting then. Nobody should sit through that on a signup page.
+- **The powerful key stays off the server.** Creating a profile needs an organization key with the `admin` role, which can also delete every profile. An operator runs the scripts that create and delete profiles. The server holds only profile keys, encrypted.
+- **Numbers can take a while.** On 2026-12-30 we ordered 48. The first was ready in 5 seconds, nine were ready within 5 minutes, and the other 39 were still waiting then. Nobody should sit through that on a signup page. The server asks about the waiting ones every minute, each with its own key, and signup can use one as soon as its number works.
 - **A used profile is never handed on,** because its text history stays with it. After a user leaves, it rests for a day and is then deleted.
 
 When the pool is empty, signup puts people on a waitlist.
@@ -48,7 +48,7 @@ When the pool is empty, signup puts people on a waitlist.
 
 The template gives every agent the same starting point, and lets someone design that in Sent's dashboard. Save it with the organization's key: a template saved by one profile can't be used by the others.
 
-The repo still decides what the agent says and does. Only a template's name and description can be edited, and changing it never updates agents that already exist. Files in `config/agent-v1/` are reviewed, versioned and tested against the tools each deployment has.
+The repo still decides what the agent says and does. Only a template's name and description can be edited, and changing it never updates agents that already exist. Files in `config/agent-v1/` are reviewed, versioned and tested against the tools each deployment has. They reach existing agents when an operator runs `npm run agents:upgrade`.
 
 A template can also carry a webhook and spend limits, and creating an agent has no override for either. Setup therefore applies its own cap, reads the draft back, and refuses to deploy if the goal, skills or webhook aren't ours.
 
@@ -66,7 +66,8 @@ If you never design agents in the dashboard, you could drop the template and sen
 
 - Whether a STOP, or Sent's limit on how often a contact is texted, carries across profiles that share a campaign.
 - Whether deleting a profile always frees its place. Sent calls that cleanup best effort and doesn't report the result, so `npm run profiles:check` shows a best and a worst case.
-- How an agent behaves on one of these profiles over time. We have run agents live on a shared profile, and created these profiles live, but not yet both together.
+- How an agent behaves on one of these profiles over time. We have set up and removed agents on them live, but only for a short while.
+- Whether an agent that Sent paused at its spend cap resumes as documented, and whether a live agent takes an upgrade as documented. Both are tested only against our local stand-in for Sent.
 
 ## When to choose something else
 
@@ -76,12 +77,13 @@ If you never design agents in the dashboard, you could drop the template and sen
 
 ## Where it is in the code
 
-| Part                                             | Code                                                          |
-| ------------------------------------------------ | ------------------------------------------------------------- |
-| Create, check and delete profiles (operator)     | [`scripts/phase4/`](../scripts/phase4/README.md)              |
-| Reserve a profile at signup, release it later    | `src/lib/provisioning/profile-pool.ts`, `signup.ts`           |
-| Set up the agent from the template and check it  | `src/lib/provisioning/provisioner.ts`                         |
-| Use one user's own key                           | `src/lib/profile-clients.ts`                                  |
-| Refuse to delete any profile but the one named   | `src/lib/sent/guard.ts`                                       |
-| Upgrade existing agents in stages, and roll back | `src/lib/provisioning/upgrades.ts`                            |
-| Tests for sharing, reuse and lost answers        | `tests/provisioning/profile-pool.db.test.ts`, `tests/phase3/` |
+| Part                                            | Code                                                          |
+| ----------------------------------------------- | ------------------------------------------------------------- |
+| Create, check and delete profiles (operator)    | [`scripts/phase4/`](../scripts/phase4/README.md)              |
+| Check new numbers, reserve and release profiles | `src/lib/provisioning/profile-pool.ts`, `signup.ts`           |
+| Set up the agent from the template and check it | `src/lib/provisioning/provisioner.ts`                         |
+| Use one user's own key                          | `src/lib/profile-clients.ts`                                  |
+| Refuse to delete any profile but the one named  | `src/lib/sent/guard.ts`                                       |
+| Upgrade existing agents in stages (operator)    | `src/lib/provisioning/upgrades.ts`                            |
+| Resume an agent, reopen a conversation          | `src/lib/agent-health.ts`, `owner-conversation.ts`            |
+| Tests for sharing, reuse and lost answers       | `tests/provisioning/profile-pool.db.test.ts`, `tests/phase3/` |

@@ -113,3 +113,10 @@ export function isRefusal(error: unknown): error is SentApiError {
     !error.outcomeUnknown
   );
 }
+
+/** Safe to log or store. It leaves out the message, which can quote what was sent. */
+export function shortReason(error: unknown): string {
+  if (error instanceof SentApiError)
+    return `Sent refused: ${error.status} ${error.code ?? ""}`.trim();
+  return `It failed: ${error instanceof Error ? error.name : "error"}.`;
+}

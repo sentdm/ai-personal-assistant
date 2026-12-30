@@ -359,7 +359,7 @@ export const agentReleases = pgTable("agent_releases", {
   definitionHash: text("definition_hash").notNull(),
   definition: jsonb("definition").notNull(),
   status: text("status", {
-    enum: ["canary", "rolling", "paused", "completed", "rolled_back"],
+    enum: ["canary", "rolling", "completed", "rolled_back"],
   })
     .notNull()
     .default("canary"),
