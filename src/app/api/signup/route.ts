@@ -74,6 +74,11 @@ export function POST(request: Request): Promise<Response> {
       authUserId: account.authUserId,
       appUrl,
     });
+    if (result.status === "in_use")
+      return Response.json(
+        { error: "in_use" },
+        { status: 409, headers: NO_STORE },
+      );
     if (result.status === "provisioning") drainAfter(app);
 
     return Response.json(result, { status: 200, headers: NO_STORE });

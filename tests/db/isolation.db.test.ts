@@ -1,3 +1,4 @@
+import { inspect } from "node:util";
 import { sql } from "drizzle-orm";
 import { beforeAll, describe, expect, it } from "vitest";
 import { createDatabase } from "@/lib/db/client";
@@ -145,4 +146,14 @@ it("survives losing a connection in the middle of a transaction", async () => {
   await expect(lost).rejects.toThrow();
   const { rows } = await db.system((tx) => tx.execute(sql`select 1 as ok`));
   expect(rows).toEqual([{ ok: 1 }]);
+});
+
+it("leaves the values out of a failed query's error", async () => {
+  const failed = await database.db
+    .system((tx) =>
+      tx.insert(users).values({ name: "Another Maya", phone: "+12125550101" }),
+    )
+    .catch((error: unknown) => error);
+  expect(failed).toMatchObject({ name: "QueryError", code: "23505" });
+  expect(inspect(failed, { depth: null })).not.toMatch(/2125550101|Another/);
 });

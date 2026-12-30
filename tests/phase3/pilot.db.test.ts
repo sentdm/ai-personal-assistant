@@ -359,4 +359,38 @@ describe("phase 3 pilot: teardown and D6 web approvals", () => {
     expect(sent).toHaveLength(1);
     expect(sent[0]!.subject).toBe("Q1 Budget");
   });
+
+  it("won't show or give one login's assistant to another", async () => {
+    await world.addProfile();
+    await world.addProfile();
+    const login = async () => {
+      const id = randomUUID();
+      await world.app.db.system((tx) =>
+        tx
+          .insert(authUser)
+          .values({ id, name: "Fay", email: `${id}@example.com` }),
+      );
+      return { name: "Fay", authUserId: id, appUrl: APP_URL };
+    };
+    const [fay, other] = [await login(), await login()];
+    const phone = newPhone();
+    const first = await signupForPilot(world.app, { ...fay, phone });
+    expect(first.status).toBe("provisioning");
+
+    const refused = { status: "in_use" };
+    expect(await signupForPilot(world.app, { ...other, phone })).toEqual(
+      refused,
+    );
+    expect(
+      await signupForPilot(world.app, { ...fay, phone: newPhone() }),
+    ).toEqual(refused);
+    expect(
+      (await profileRows()).filter((row) => row.status === "available"),
+    ).toHaveLength(1);
+    // The same login and phone still get the same assistant back.
+    expect(await signupForPilot(world.app, { ...fay, phone })).toMatchObject({
+      status: "provisioning",
+      senderNumber: first.status === "provisioning" && first.senderNumber,
+    });
+  });
 });

@@ -28,7 +28,9 @@ export type SignupResult =
       /** Whether the agent is live. The profile and its number are reserved before it is. */
       ready: boolean;
     }
-  | { status: "waitlisted" };
+  | { status: "waitlisted" }
+  /** The phone belongs to another login, or this login already has another phone. */
+  | { status: "in_use" };
 
 /**
  * Atomic pilot signup: reserves a ready-made Sender Profile with its number under an advisory
@@ -63,10 +65,31 @@ export async function signupForPilot(
     .system(async (tx) => {
       // Check if this phone already has a workspace/provision underway.
       const [existingUser] = await tx
-        .select({ id: users.id, status: users.status })
+        .select({
+          id: users.id,
+          status: users.status,
+          authUserId: users.authUserId,
+        })
         .from(users)
         .where(eq(users.phone, phone))
         .limit(1);
+
+      if (authUserId) {
+        // Nobody may look up or take over another login's assistant by typing its phone number.
+        const takenPhone =
+          existingUser?.status === "active" &&
+          existingUser.authUserId !== null &&
+          existingUser.authUserId !== authUserId;
+        const [linked] = await tx
+          .select({ phone: users.phone })
+          .from(users)
+          .where(
+            and(eq(users.authUserId, authUserId), eq(users.status, "active")),
+          )
+          .limit(1);
+        if (takenPhone || (linked && linked.phone !== phone))
+          return { ok: false as const, status: "in_use" as const };
+      }
 
       let userId = existingUser?.id;
       let tenantId: string | undefined;
@@ -196,11 +219,13 @@ export async function signupForPilot(
       };
     })
     .catch((error: unknown) => {
-      if (error instanceof PoolExhaustedSignal) return { ok: false as const };
+      if (error instanceof PoolExhaustedSignal)
+        return { ok: false as const, status: "waitlisted" as const };
       throw error;
     });
 
   if (!reserved.ok) {
+    if (reserved.status === "in_use") return { status: "in_use" };
     await addToWaitlist(app.db, { phone, name, timeZone, now, consentVersion });
     return { status: "waitlisted" };
   }

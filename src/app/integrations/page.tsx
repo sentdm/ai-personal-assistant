@@ -1,4 +1,5 @@
 import { Suspense } from "react";
+import { io } from "next/cache";
 import { headers } from "next/headers";
 import Link from "next/link";
 import { resolveWebAccount } from "@/lib/auth/session";
@@ -24,6 +25,7 @@ const DESCRIPTIONS = {
 async function IntegrationsList(props: {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
+  await io();
   const [requestHeaders, query] = await Promise.all([
     headers(),
     props.searchParams,

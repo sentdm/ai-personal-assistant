@@ -26,6 +26,13 @@ function createAuth(db: Database, secret: string, baseURL?: string) {
       },
     }),
     emailAndPassword: { enabled: true },
+    // Its default logger also prints the error, and a failed query's error holds email addresses.
+    logger: {
+      log: (level, message) =>
+        console[level === "error" ? "error" : "warn"](
+          `Better Auth: ${message || "error"}`,
+        ),
+    },
     plugins: [
       phoneNumber({
         // Never send OTP via POST /v3/messages on a user's active agent number (L5 proved that

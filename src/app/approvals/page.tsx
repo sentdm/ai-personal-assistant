@@ -1,4 +1,5 @@
 import { Suspense } from "react";
+import { io } from "next/cache";
 import { headers } from "next/headers";
 import Link from "next/link";
 import { listPendingWebApprovals } from "@/lib/approvals/web";
@@ -7,6 +8,7 @@ import { getApp } from "@/lib/server";
 import { ApprovalCard } from "./approval-card";
 
 async function ApprovalsList() {
+  await io();
   const requestHeaders = await headers();
 
   let app;
