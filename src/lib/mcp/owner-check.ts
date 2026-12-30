@@ -4,6 +4,7 @@ import type { App } from "@/lib/app";
 import type { Tx } from "@/lib/db/client";
 import { agents } from "@/lib/db/schema";
 import { enqueueStop } from "@/lib/jobs/queue";
+import type { SentClient } from "@/lib/sent/client";
 import type { Instance } from "@/lib/sent/schemas";
 import type { McpConnection } from "./auth";
 
@@ -65,7 +66,7 @@ export async function checkOwner(
   if (!ownerContactId) return { ok: false, reason: "not_linked" };
 
   const [instances, cooldown] = await Promise.all([
-    listOpenInstances(app, connection.agentId),
+    listOpenInstances(app, connection),
     readCooldown(app, connection.connectionId),
   ]);
   if (typeof instances === "string") return { ok: false, reason: instances };
@@ -114,12 +115,15 @@ async function readCooldown(
 
 async function listOpenInstances(
   app: App,
-  agentId: string,
+  { accountId, agentId }: McpConnection,
 ): Promise<Instance[] | "list_failed" | "list_too_long"> {
+  const sent = await app.sentFor(accountId).catch(() => undefined);
+  if (!sent) return "list_failed";
+  // Starts here, so a slow database doesn't use up the time Sent gets to answer.
   const signal = AbortSignal.timeout(app.limits.ownerCheckMs);
   const results = await Promise.all(
     OPEN_INSTANCE_STATES.map((state) =>
-      listInstancesInState(app, agentId, state, signal),
+      listInstancesInState(sent, agentId, state, signal),
     ),
   );
   if (results.some((r) => r === "list_too_long")) return "list_too_long";
@@ -137,7 +141,7 @@ async function listOpenInstances(
 }
 
 async function listInstancesInState(
-  app: App,
+  sent: SentClient,
   agentId: string,
   state: (typeof OPEN_INSTANCE_STATES)[number],
   signal: AbortSignal,
@@ -146,7 +150,7 @@ async function listInstancesInState(
   let cursor: string | undefined;
   for (let page = 0; page < MAX_PAGES; page++) {
     try {
-      const { items, next_cursor } = await app.sent.instances.list(
+      const { items, next_cursor } = await sent.instances.list(
         agentId,
         { limit: PAGE_SIZE, cursor, state },
         { signal },

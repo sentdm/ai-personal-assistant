@@ -4,16 +4,20 @@ import { and, asc, eq, notInArray } from "drizzle-orm";
 import type { App } from "@/lib/app";
 import type { Database } from "@/lib/db/client";
 import { agentReleases, agentRollouts, agents } from "@/lib/db/schema";
+import type { SentClient } from "@/lib/sent/client";
 import type { AgentDefinition } from "@/lib/sent/types";
 
-const hashDefinition = (def: AgentDefinition) =>
+/** What a release may change. A rollback restores exactly these sections. */
+type ReleaseDefinition = Pick<AgentDefinition, "basics" | "skills">;
+
+const hashDefinition = (def: ReleaseDefinition) =>
   createHash("sha256").update(JSON.stringify(def)).digest("hex").slice(0, 24);
 
 export async function createAgentRelease(
   db: Database,
   input: {
     versionTag: string;
-    definition: AgentDefinition;
+    definition: ReleaseDefinition;
     canaryCount?: number;
   },
 ): Promise<{ id: string; versionTag: string; definitionHash: string }> {
@@ -94,7 +98,11 @@ export async function rolloutRelease(
         ? and(eq(agents.status, "active"), notInArray(agents.id, doneIds))
         : eq(agents.status, "active");
     const query = tx
-      .select({ id: agents.id, sentAgentId: agents.sentAgentId })
+      .select({
+        id: agents.id,
+        accountId: agents.sentAccountId,
+        sentAgentId: agents.sentAgentId,
+      })
       .from(agents)
       .where(where)
       .orderBy(asc(agents.createdAt));
@@ -103,36 +111,25 @@ export async function rolloutRelease(
       : query;
   });
 
-  const targetDef = release.definition as AgentDefinition;
+  const targetDef = release.definition as ReleaseDefinition;
   const upgraded: string[] = [];
   const failed: string[] = [];
 
   for (const target of candidates) {
     try {
-      const current = await app.sent.agents.get(target.sentAgentId);
-      const currentBasics = current.basics as
-        AgentDefinition["basics"] | undefined;
-      const previousDefinition: AgentDefinition = {
-        basics: {
-          ...currentBasics,
-          goal: currentBasics?.goal ?? null,
-        },
-        ...(Array.isArray(current.skills)
-          ? { skills: current.skills as AgentDefinition["skills"] }
-          : {}),
-      };
-      const previousVersion = current.version?.number ?? null;
+      const sent = await app.sentFor(target.accountId);
+      const previous = await snapshotOnce(app, sent, releaseId, target);
 
-      await app.sent.agents.updateDraft(
+      await sent.agents.updateDraft(
         target.sentAgentId,
         { ...targetDef, label: release.versionTag },
         {
           idempotencyKey: `rel-draft-${releaseId.slice(0, 8)}-${target.id.slice(0, 8)}`,
         },
       );
-      const readiness = await app.sent.agents.getReadiness(target.sentAgentId);
+      const readiness = await sent.agents.getReadiness(target.sentAgentId);
       if (!readiness.ready) throw new Error("Agent draft not ready.");
-      const deployed = await app.sent.agents.deploy(
+      const deployed = await sent.agents.deploy(
         target.sentAgentId,
         { label: release.versionTag },
         {
@@ -147,8 +144,7 @@ export async function rolloutRelease(
             releaseId,
             agentId: target.id,
             status: "upgraded",
-            previousDefinition,
-            previousVersion,
+            ...previous,
             newVersion: deployed.version?.number ?? null,
             updatedAt: now,
           })
@@ -156,8 +152,6 @@ export async function rolloutRelease(
             target: [agentRollouts.releaseId, agentRollouts.agentId],
             set: {
               status: "upgraded",
-              previousDefinition,
-              previousVersion,
               newVersion: deployed.version?.number ?? null,
               lastError: null,
               updatedAt: now,
@@ -197,6 +191,72 @@ export async function rolloutRelease(
   return { releaseId, upgraded, failed, status: nextStatus };
 }
 
+/**
+ * Save what the agent runs now, before anything changes it. A retry keeps the first snapshot,
+ * because by then the agent may already run the release.
+ *
+ * GET /v3/agents/{id} lists skills without their text, so this reads the deployed version.
+ */
+async function snapshotOnce(
+  app: App,
+  sent: SentClient,
+  releaseId: string,
+  target: { id: string; sentAgentId: string },
+): Promise<{ previousDefinition: ReleaseDefinition; previousVersion: number }> {
+  const [saved] = await app.db.system((tx) =>
+    tx
+      .select({
+        previousDefinition: agentRollouts.previousDefinition,
+        previousVersion: agentRollouts.previousVersion,
+      })
+      .from(agentRollouts)
+      .where(
+        and(
+          eq(agentRollouts.releaseId, releaseId),
+          eq(agentRollouts.agentId, target.id),
+        ),
+      ),
+  );
+  if (saved?.previousDefinition && saved.previousVersion !== null)
+    return {
+      previousDefinition: saved.previousDefinition as ReleaseDefinition,
+      previousVersion: saved.previousVersion,
+    };
+
+  const { version } = await sent.agents.get(target.sentAgentId);
+  if (!version) throw new Error("The agent has no deployed version.");
+  const { basics, skills } = await sent.agents.getVersion(
+    target.sentAgentId,
+    version.number,
+  );
+  const { goal, mode, decisions } = basics ?? {};
+  const previous = {
+    previousDefinition: {
+      // Null clears a field that wasn't set. Leaving it out would keep the release's.
+      basics: {
+        goal: goal ?? null,
+        mode: mode ?? null,
+        decisions: decisions ?? null,
+      },
+      skills: (skills ?? []).map((s) => ({
+        ...{ id: s.id ?? s.name, name: s.name, markdown: s.markdown },
+        ...(s.description && { description: s.description }),
+      })),
+    } as ReleaseDefinition,
+    previousVersion: version.number,
+  };
+  await app.db.system((tx) =>
+    tx
+      .insert(agentRollouts)
+      .values({ releaseId, agentId: target.id, status: "pending", ...previous })
+      .onConflictDoUpdate({
+        target: [agentRollouts.releaseId, agentRollouts.agentId],
+        set: previous,
+      }),
+  );
+  return previous;
+}
+
 /** Restore every upgraded agent in `releaseId` back to its saved pre-upgrade definition. */
 export async function rollbackRelease(
   app: App,
@@ -207,6 +267,7 @@ export async function rollbackRelease(
     tx
       .select({
         agentId: agentRollouts.agentId,
+        accountId: agents.sentAccountId,
         sentAgentId: agents.sentAgentId,
         previousDefinition: agentRollouts.previousDefinition,
       })
@@ -225,15 +286,17 @@ export async function rollbackRelease(
 
   for (const row of rows) {
     try {
-      const previous = (row.previousDefinition ?? {}) as AgentDefinition;
-      await app.sent.agents.updateDraft(
+      const previous = row.previousDefinition as ReleaseDefinition | null;
+      if (!previous) throw new Error("There is no snapshot to go back to.");
+      const sent = await app.sentFor(row.accountId);
+      await sent.agents.updateDraft(
         row.sentAgentId,
         { ...previous, label: `rollback-${releaseId.slice(0, 8)}` },
         {
           idempotencyKey: `rb-draft-${releaseId.slice(0, 8)}-${row.agentId.slice(0, 8)}`,
         },
       );
-      await app.sent.agents.deploy(
+      await sent.agents.deploy(
         row.sentAgentId,
         { label: `rollback-${releaseId.slice(0, 8)}` },
         {

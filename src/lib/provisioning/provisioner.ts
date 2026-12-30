@@ -4,9 +4,10 @@ import "server-only";
  *
  * Every result is saved before the next step, so starting again with the same key carries on
  * from where it stopped. Before anything is created we look for one that an unclear earlier try
- * left behind. Nothing goes live until Sent itself reports the spend cap we asked for.
+ * left behind. Nothing goes live until Sent itself reports the spend cap, the goal and the skills
+ * we asked for.
  *
- * Local runs, tests and scripts/phase2 use it. Run one at a time for each key.
+ * Run one at a time for each key.
  */
 import { randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
@@ -21,10 +22,12 @@ import {
 } from "@/lib/db/schema";
 import { createMcpToken, hashMcpToken } from "@/lib/mcp/auth";
 import { connectionById } from "@/lib/mcp/connections";
+import type { SentClient } from "@/lib/sent/client";
 import { SentApiError } from "@/lib/sent/errors";
 import {
   mcpServerSchema,
   type Agent,
+  type AgentConfig,
   type Channels,
   type McpServer,
 } from "@/lib/sent/schemas";
@@ -50,6 +53,7 @@ export interface NewAgent {
   definition: CreateAgentRequest;
   /** Where Sent reaches our app. It can't change halfway through. */
   appUrl: string;
+  /** The tenant's own Sender Profile. */
   accountId: string;
 }
 
@@ -58,6 +62,7 @@ export interface ConnectedAgent {
   userId: string;
   workspaceId: string;
   connectionId: string;
+  accountId: string;
   sentAgentId: string;
   /** Only the caller sees this. We keep its hash and Sent keeps the token. */
   token: string;
@@ -140,16 +145,20 @@ export async function provisionAgent(
   const row = await findProvision(app, key);
   if (!row) throw new Error(`Nobody is registered as ${key}.`);
   if (row.finishedAt) throw new Error(`${key} is already set up.`);
-  return new Provisioner(app, agent, row).run();
+  const sent = await app.sentFor(agent.accountId);
+  return new Provisioner(app, sent, agent, row).run();
 }
 
 class Provisioner {
   readonly #app: App;
+  /** Reaches only this tenant's profile. */
+  readonly #sent: SentClient;
   readonly #agent: NewAgent;
   #row: Provision;
 
-  constructor(app: App, agent: NewAgent, row: Provision) {
+  constructor(app: App, sent: SentClient, agent: NewAgent, row: Provision) {
     this.#app = app;
+    this.#sent = sent;
     this.#agent = agent;
     this.#row = row;
   }
@@ -169,16 +178,17 @@ class Provisioner {
     return {
       ...{ tenantId, userId, workspaceId },
       ...{ connectionId, sentAgentId, token },
+      accountId: this.#agent.accountId,
     };
   }
 
   // Steps ----------------------------------------------------------------
 
   async #createAgent(): Promise<string> {
-    const { sent } = this.#app;
+    const sent = this.#sent;
     const { definition } = this.#agent;
     if (this.#row.sentAgentId) return this.#row.sentAgentId;
-    // The suffix tells this agent apart from every other one on the shared profile.
+    // The suffix lets us recognize one that an unclear earlier try left behind.
     const name = `${definition.name} ${this.#row.connectionId.slice(0, 8)}`;
     const { items } = await sent.agents.list();
     const found = items.filter((a) => a.name === name);
@@ -199,7 +209,7 @@ class Provisioner {
   }
 
   async #setCap(agentId: string): Promise<void> {
-    const { agents: api } = this.#app.sent;
+    const { agents: api } = this.#sent;
     if (!(await this.#hasCap(agentId)))
       await this.#write("cap", (write) =>
         api.updateGuardrails(agentId, SPEND_CAP, write),
@@ -208,7 +218,7 @@ class Provisioner {
 
   /** What Sent reports, not what it answered when we set it. */
   async #hasCap(agentId: string): Promise<boolean> {
-    const seen = await this.#app.sent.agents.getGuardrails(agentId);
+    const seen = await this.#sent.agents.getGuardrails(agentId);
     return (
       seen.overall_spend_cap_usd === SPEND_CAP.overall_spend_cap_usd &&
       seen.overall_spend_cap_period === SPEND_CAP.overall_spend_cap_period
@@ -216,7 +226,8 @@ class Provisioner {
   }
 
   async #createWebhook(agentId: string): Promise<void> {
-    const { sent, vault } = this.#app;
+    const sent = this.#sent;
+    const { vault } = this.#app;
     const { connectionId, webhookId, webhookSecret } = this.#row;
     const display_name = `Instinct ${connectionId}`;
     const endpoint_url = `${this.#agent.appUrl}/api/webhooks/sent/${connectionId}`;
@@ -262,7 +273,7 @@ class Provisioner {
   async #webhooks() {
     const found = [];
     for (let page = 1; ; page++) {
-      const { webhooks, pagination } = await this.#app.sent.webhooks.list({
+      const { webhooks, pagination } = await this.#sent.webhooks.list({
         ...{ page, page_size: 100 },
       });
       found.push(...webhooks);
@@ -295,7 +306,7 @@ class Provisioner {
   }
 
   async #connectTools(agentId: string, token: string): Promise<void> {
-    const { mcpServers } = this.#app.sent;
+    const { mcpServers } = this.#sent;
     const url = `${this.#agent.appUrl}/api/mcp`;
     const listed = mcpServersIn(await mcpServers.list(agentId));
     if (listed.length > 1 || listed.some((s) => s.url !== url))
@@ -332,13 +343,13 @@ class Provisioner {
 
   /** From here on the agent can reach a real person, so read everything back first. */
   async #deploy(agentId: string): Promise<void> {
-    const { agents: api } = this.#app.sent;
+    const { agents: api } = this.#sent;
     if (!(await this.#hasCap(agentId)))
       throw new Error(
         `Sent doesn't report a cap of $${SPEND_CAP.overall_spend_cap_usd} ${SPEND_CAP.overall_spend_cap_period}. Not deploying.`,
       );
     const agent = await api.get(agentId);
-    await this.#checkDraft(agent);
+    await this.#checkDraft(agent, await api.getDraft(agentId));
     // An earlier try may have gone through without us hearing of it.
     if (agent.status !== "live") {
       if (agent.status !== "draft")
@@ -355,10 +366,20 @@ class Provisioner {
     await this.#save({ deployedAt: this.#app.now() });
   }
 
-  /** Sent must hold the draft we meant. A default it filled in could buy numbers. */
-  async #checkDraft(agent: Agent): Promise<void> {
-    const { basics, channels } = this.#agent.definition;
+  /**
+   * Sent must hold the draft we meant. A default it filled in could buy numbers, and a template
+   * could leave its own goal, skills or webhook behind.
+   */
+  async #checkDraft(agent: Agent, draft: AgentConfig): Promise<void> {
+    const { basics, channels, skills } = this.#agent.definition;
     const wrong = [
+      ...(basics?.goal && tidy(draft.basics?.goal) !== tidy(basics.goal)
+        ? ["goal"]
+        : []),
+      ...(skills && !sameList(skillTexts(draft.skills), skillTexts(skills))
+        ? ["skills"]
+        : []),
+      ...((await this.#hasOtherWebhook(agent.id, draft)) ? ["webhooks"] : []),
       ...(["mode", "decisions"] as const).filter(
         (f) => basics?.[f] && agent.basics?.[f] !== basics[f],
       ),
@@ -370,7 +391,7 @@ class Provisioner {
       !sendsOnlyFrom(
         channels.sender_ids,
         agent.channels?.sender_ids ?? [],
-        await this.#app.sent.channels.list(),
+        await this.#sent.channels.list(),
       )
         ? ["sender_ids"]
         : []),
@@ -390,9 +411,22 @@ class Provisioner {
       );
   }
 
+  /** One we didn't create would send the owner's texts somewhere else. Ours name the connection. */
+  async #hasOtherWebhook(
+    agentId: string,
+    draft: AgentConfig,
+  ): Promise<boolean> {
+    const listed = await this.#webhooks();
+    return [
+      ...listed.filter((w) => w.agent_id === agentId),
+      ...(draft.webhooks ?? []),
+    ].some((w) => !JSON.stringify(w).includes(this.#row.connectionId));
+  }
+
   /** Sent returns the conversation that is already open, so repeating this is safe. */
   async #openOwnerConversation(agentId: string): Promise<void> {
-    const { db, sent, now } = this.#app;
+    const sent = this.#sent;
+    const { db, now } = this.#app;
     const { connectionId, key } = this.#row;
     const connection = (await connectionById(db, connectionId))!;
     const [user] = await db.system((tx) =>
@@ -500,6 +534,21 @@ function sendsOnlyFrom(
   );
 }
 
+/** Sent may trim a text or change its line ends. Nothing else should differ. */
+const tidy = (text: string | null | undefined) =>
+  (text ?? "").replaceAll("\r\n", "\n").trim();
+
+/** Each skill as one string, in a fixed order. Left without its ID, which Sent may replace. */
+const skillTexts = (
+  skills:
+    | { name: string; description?: string | null; markdown: string }[]
+    | null
+    | undefined,
+) =>
+  (skills ?? [])
+    .map((s) => JSON.stringify([s.name, tidy(s.description), tidy(s.markdown)]))
+    .sort();
+
 const sameList = (a: string[], b: string[]) =>
   JSON.stringify(a) === JSON.stringify(b);
 
@@ -512,37 +561,4 @@ function mcpServersIn(data: unknown): McpServer[] {
   if (!parsed.success)
     throw new Error("Can't read the agent's list of MCP servers.");
   return parsed.data;
-}
-
-/** Why an agent can't have this number, or undefined if it is free. */
-export function senderProblem(
-  number: string,
-  seen: {
-    channels: Channels;
-    agents: {
-      id: string;
-      channels?: { sender_ids?: string[] | null } | null;
-    }[];
-    testNumbers: string[];
-    /** Our own agent, when carrying on. */
-    ownAgentId?: string | null;
-  },
-): string | undefined {
-  if (seen.testNumbers.includes(number))
-    return "It is one of PHASE0_SENDER_NUMBERS, which the tests use.";
-  const found = smsNumbers(seen.channels).find(
-    (n) => n.sender_value === number,
-  );
-  if (!found) return "It isn't an SMS number on this Sender Profile.";
-  if (found.status !== "ACTIVE") return `It is ${found.status}, not ACTIVE.`;
-  // Without its ID we couldn't see an agent using it.
-  if (!found.sender_id) return "Sent gives no ID for it.";
-  const user = seen.agents.find(
-    (a) =>
-      a.id !== seen.ownAgentId &&
-      a.channels?.sender_ids?.some(
-        (s) => s === number || s === found.sender_id,
-      ),
-  );
-  return user && `Agent ${user.id} already uses it.`;
 }

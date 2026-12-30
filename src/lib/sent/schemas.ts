@@ -52,12 +52,62 @@ export const channelsSchema = z.looseObject({
   voice: z.array(voiceNumberSchema).nullish(),
 });
 
+/**
+ * ASSUMED for GET …/TEN_DLC/campaigns, which the contract types only as `object`. The names come
+ * from its prose. A Sender Profile reports the same fields under `compliance.campaigns`.
+ */
+export const campaignSchema = z.looseObject({
+  id,
+  /** ACTIVE, PENDING_REVIEW, ACTION_NEEDED, DECLINED or INACTIVE. */
+  status: text,
+  /** True for one that belongs to the organization above. */
+  inherit: z.boolean().nullish(),
+});
+
+export const campaignsSchema = z.array(campaignSchema);
+
+export const marketNumbersSchema = z.looseObject({
+  numbers: z.array(smsNumberSchema),
+});
+
+/** What a market costs and asks for. It says nothing about the account. */
+export const marketRulesSchema = z.looseObject({
+  number_types: z.array(
+    z.looseObject({
+      type: text,
+      fees: z
+        .array(
+          z.looseObject({
+            name: text,
+            amount: usd,
+            /** ONETIME, DAYS, WEEKS, MONTHS or YEARS. */
+            period: text,
+            interval: z.number().nullish(),
+            charge_on: text,
+          }),
+        )
+        .nullish(),
+      /** How long this type usually takes to go live. */
+      eta: z
+        .looseObject({
+          value: z.number().nullish(),
+          max_value: z.number().nullish(),
+          unit: text,
+        })
+        .nullish(),
+    }),
+  ),
+});
+
 export const senderProfileSchema = z.looseObject({
   id,
   organization_id: text,
   name: text,
   short_name: text,
   channels: channelsSchema.nullish(),
+  compliance: z
+    .looseObject({ campaigns: z.array(campaignSchema).nullish() })
+    .nullish(),
 });
 
 const paginationSchema = z.looseObject({ has_more: z.boolean().nullish() });
@@ -96,6 +146,38 @@ export const agentSchema = z.looseObject({
       z.looseObject({ server_id: id, tools: z.array(z.string()).nullish() }),
     )
     .nullish(),
+});
+
+/**
+ * ASSUMED for GET …/draft and …/versions/{number}, which the contract types only as `object`.
+ * Its prose lists these sections and says skills come "with their whole text". GET /v3/agents/{id}
+ * leaves that text out, so a skill without `markdown` is an error here, not a blank.
+ */
+export const agentConfigSchema = z.looseObject({
+  basics: z.looseObject({ goal: text, mode: text, decisions: text }).nullish(),
+  skills: z
+    .array(
+      z.looseObject({
+        id: text,
+        name: id,
+        description: text,
+        markdown: z.string(),
+      }),
+    )
+    .nullish(),
+  /** Not in the prose, but a template carries them. */
+  webhooks: z.array(z.unknown()).nullish(),
+});
+
+export const agentTemplateSchema = z.looseObject({
+  id,
+  /** `organization` reaches every Sender Profile. `profile` is one profile's own. */
+  scope: text,
+  name: text,
+});
+
+export const agentTemplatesSchema = z.looseObject({
+  items: z.array(agentTemplateSchema),
 });
 
 /** GET /v3/agents. The endpoint isn't paginated. */
@@ -263,7 +345,10 @@ export const sentTextSchema = z.looseObject({
 
 export type SenderProfile = z.infer<typeof senderProfileSchema>;
 export type CreatedSenderProfile = z.infer<typeof createdSenderProfileSchema>;
+export type Campaign = z.infer<typeof campaignSchema>;
 export type Agent = z.infer<typeof agentSchema>;
+export type AgentConfig = z.infer<typeof agentConfigSchema>;
+export type AgentTemplate = z.infer<typeof agentTemplateSchema>;
 export type DeletedAgent = z.infer<typeof deletedAgentSchema>;
 export type Prerequisites = z.infer<typeof prerequisitesSchema>;
 export type Readiness = z.infer<typeof readinessSchema>;

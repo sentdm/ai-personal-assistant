@@ -64,12 +64,18 @@ const envSchema = z
       .enum(["true", "false"])
       .default("false")
       .transform((v) => v === "true"),
-    /** Sent Sender Profile API key (`sk_test_*` for testing, `sk_live_*` for production). */
-    SENT_DM_API_KEY: z.string().optional(),
+    /** The agent template new agents start from. It must be saved with the organization's key. */
+    SENT_AGENT_TEMPLATE_ID: z.uuid().optional(),
     /** Optional Sent v2 webhook signing secret for standalone verification or doctor checks. */
     SENT_DM_WEBHOOK_SECRET: z.string().optional(),
-    /** Organization key. Only used by scripts/provisioning that create Sender Profiles. */
+
+    // Operator scripts only. The server never needs these, so don't set them there.
+    /** Organization key with the admin role. It can create and delete every Sender Profile. */
     SENT_ORG_API_KEY: z.string().optional(),
+    /** The organization's 10DLC campaign that every Sender Profile inherits. */
+    SENT_CAMPAIGN_ID: z.uuid().optional(),
+    /** A test Sender Profile's key (`sk_test_*` or `sk_live_*`), for the live test scripts and the doctor. */
+    SENT_DM_API_KEY: z.string().optional(),
     SENT_PROFILE_ID: z.uuid().optional(),
     /** Optional comma-separated Sent agent UUIDs that SentClient must never touch. */
     SENT_PROTECTED_AGENT_IDS: csv(z.uuid()).optional(),
@@ -101,9 +107,6 @@ const envSchema = z
     EXA_API_KEY: z.string().optional(),
     /** For all users together. Searches stop for the rest of the month (UTC) once it is reached. */
     SEARCH_MONTHLY_CAP_USD: z.coerce.number().positive().max(1000).default(10),
-
-    /** Only `npm run live:provision` reads this: the number the live agent texts from. */
-    LIVE_SENDER_NUMBER: phone.optional(),
 
     /** Only the local chat uses this. The app never calls a model. */
     ANTHROPIC_API_KEY: z.string().optional(),

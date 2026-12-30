@@ -19,7 +19,9 @@ export interface JobPayloads {
     attempt: number;
     until: string;
   };
-  provision_agent: { provisionKey: string; accountId: string; appUrl: string };
+  provision_agent: { provisionKey: string; appUrl: string };
+  /** `profileRowId` is ours, from `sender_profiles`. */
+  profile_deletion_due: { profileRowId: string; daysOverdue: number };
 }
 export type JobKind = keyof JobPayloads;
 export type Job = {

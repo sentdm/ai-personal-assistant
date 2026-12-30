@@ -2,15 +2,9 @@ import { eq } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
 import { getAuth } from "@/lib/auth/better-auth";
 import { resolveWebAccount } from "@/lib/auth/session";
-import { agents, users } from "@/lib/db/schema";
+import { users } from "@/lib/db/schema";
 import { DEFAULT_FILE_TTL_MS, readFileByLink } from "@/lib/files/store";
 import { teardownTenant } from "@/lib/provisioning/teardown";
-import {
-  createAgentRelease,
-  pauseRelease,
-  rollbackRelease,
-  rolloutRelease,
-} from "@/lib/provisioning/upgrades";
 import { setUpWorld } from "../support/world";
 
 const world = setUpWorld();
@@ -103,65 +97,5 @@ describe("phase 3: PDF file creation and expiring download links", () => {
     expect(
       await readFileByLink(world.app, { fileId: fileId!, token: token! }),
     ).toBeUndefined();
-  });
-});
-
-describe("phase 3: staged agent upgrades with pause and rollback", () => {
-  it("rolls out to canary subset, honors pause, and rolls back cleanly", async () => {
-    const a1 = await world.addPerson({ name: "Alpha" });
-    const a2 = await world.addPerson({ name: "Beta" });
-    const a3 = await world.addPerson({ name: "Gamma" });
-
-    const release = await createAgentRelease(world.app.db, {
-      versionTag: "v2-canary",
-      canaryCount: 1,
-      definition: {
-        basics: {
-          goal: "Upgraded v2 goal text.",
-          mode: "reactive",
-          decisions: "auto",
-        },
-      },
-    });
-
-    const canary = await rolloutRelease(world.app, release.id, {
-      stage: "canary",
-    });
-    expect(canary.upgraded).toHaveLength(1);
-    expect(canary.failed).toHaveLength(0);
-
-    const [upgradedRow] = await world.app.db.system((tx) =>
-      tx
-        .select({ sentAgentId: agents.sentAgentId })
-        .from(agents)
-        .where(eq(agents.id, canary.upgraded[0]!)),
-    );
-    const upgradedSentId = upgradedRow!.sentAgentId;
-    const untouchedSentId = [a1, a2, a3].find(
-      (a) => a.sentAgentId !== upgradedSentId,
-    )!.sentAgentId;
-    const beforeGoal = (await world.app.sent.agents.get(untouchedSentId)).basics
-      ?.goal;
-
-    expect((await world.app.sent.agents.get(upgradedSentId)).basics?.goal).toBe(
-      "Upgraded v2 goal text.",
-    );
-    expect(
-      (await world.app.sent.agents.get(untouchedSentId)).basics?.goal,
-    ).not.toBe("Upgraded v2 goal text.");
-
-    // Pausing prevents further rollout.
-    await pauseRelease(world.app.db, release.id, world.now);
-    await expect(
-      rolloutRelease(world.app, release.id, { stage: "all" }),
-    ).rejects.toThrow(/paused/);
-
-    // Rolling back restores the upgraded canary agent.
-    const rolled = await rollbackRelease(world.app, release.id);
-    expect(rolled.rolledBack).toEqual(canary.upgraded);
-    expect(rolled.failed).toHaveLength(0);
-    expect((await world.app.sent.agents.get(upgradedSentId)).basics?.goal).toBe(
-      beforeGoal ?? null,
-    );
   });
 });

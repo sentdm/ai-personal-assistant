@@ -10,8 +10,13 @@ import type { Vault } from "@/lib/vault";
 /** Everything the broker and the worker need from outside. Tests pass their own. */
 export interface App {
   db: Database;
-  /** Acts as the shared Sender Profile. */
-  sent: SentClient;
+  /**
+   * Acts as one tenant's Sender Profile, with that profile's own key. Pass the `accountId` of
+   * their connection. Rejects for a profile no tenant uses.
+   */
+  sentFor(profileId: string): Promise<SentClient>;
+  /** The organization's agent template that new agents start from. */
+  agentTemplateId?: string;
   vault: Vault;
   providers: Providers;
   /** Optional server-side Composio OAuth & execution runtime (Google Calendar + send-only Gmail). */

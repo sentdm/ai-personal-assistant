@@ -7,9 +7,10 @@ import {
 } from "@/lib/approvals/execute";
 import { audit } from "@/lib/audit";
 import { refreshContext } from "@/lib/context";
-import { connectionById } from "@/lib/mcp/connections";
+import { accountOfAgent, connectionById } from "@/lib/mcp/connections";
 import { recordStrangerCooldown } from "@/lib/mcp/owner-check";
 import { emitOpsAlert } from "@/lib/ops/alerts";
+import { isDeletionDue } from "@/lib/provisioning/profile-pool";
 import { runProvisionJob } from "@/lib/provisioning/signup";
 import { fireReminder } from "@/lib/reminders";
 import { checkWake, endWake, sendWake } from "@/lib/wakes";
@@ -51,11 +52,21 @@ export async function runDueJobs(app: App, limit = 100): Promise<number> {
 /** Access is looked up again for each job, because it may have ended since it was queued. */
 async function runJob(app: App, job: Job): Promise<void> {
   if (job.kind === "provision_agent") return runProvisionJob(app, job.payload);
+  if (job.kind === "profile_deletion_due") {
+    const { tenantId, payload } = job;
+    if (await isDeletionDue(app.db, { tenantId, ...payload }, app.now()))
+      emitOpsAlert(app, { kind: job.kind, tenantId, ...payload });
+    return;
+  }
   const connection = await connectionById(app.db, job.payload.connectionId);
   switch (job.kind) {
     // Runs even if the owner's access ended. A stranger shouldn't stay connected.
-    case "stop_instance":
-      await app.sent.instances.end(job.payload.agentId, job.payload.instanceId);
+    case "stop_instance": {
+      const accountId = await accountOfAgent(app.db, job.payload.connectionId);
+      // Teardown removes our row only after the agent, with its conversations, is gone from Sent.
+      if (!accountId) return;
+      const sent = await app.sentFor(accountId);
+      await sent.instances.end(job.payload.agentId, job.payload.instanceId);
       await app.db.tenant(job.tenantId, async (tx) => {
         await recordStrangerCooldown(tx, job.payload.connectionId, app.now());
         await audit(tx, {
@@ -67,6 +78,7 @@ async function runJob(app: App, job: Job): Promise<void> {
         });
       });
       return;
+    }
     case "execute_action":
       return executeAction(app, job.tenantId, job.payload.actionId, connection);
     case "report_action":

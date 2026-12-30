@@ -4,11 +4,13 @@ A multi-tenant personal assistant built on Sent Agents, Next.js, and Postgres (w
 
 **Sent docs & MCP:** Use `https://docs.sent.dm/llms.txt` for current Sent API/Agents documentation and connect `https://mcp.sent.dm/mcp` for live tool discovery. When referring to Sent MCP tools in docs or prompts, use qualified `ServerName:tool_name` syntax (for example, `sent:send_message`).
 
+**Design:** each user gets one Sender Profile, one number, and one agent, and every profile inherits the organization's campaign. Read [docs/one-profile-per-user.md](docs/one-profile-per-user.md) before changing that.
+
 **Live calls safety:** Don't make live Sent API calls, provision live agents, or text real phones unless the user explicitly asks. Keep `SENT_LIVE_CALLS_ENABLED=false` and `SENT_SANDBOX_MODE=true` by default.
 
-## Protecting shared Sender Profile resources
+## Protecting existing Sent resources
 
-When developing against a Sender Profile that also hosts existing production agents or numbers, set `SENT_PROTECTED_AGENT_IDS` and `SENT_PROTECTED_NUMBERS` in `.env.local` (comma-separated UUIDs and E.164 numbers). `src/lib/sent/guard.ts` refuses any request touching those IDs or numbers before it leaves the process, and `src/lib/provisioning/number-pool.ts` marks protected numbers as `protected` so they count toward the campaign cap but are never assigned. Never commit real agent UUIDs or real phone numbers—use fictional E.164 numbers (`+14155550100`, `+12125550101`) in docs, seeds, and tests.
+When your Sent account also hosts agents or numbers that aren't part of this project, set `SENT_PROTECTED_AGENT_IDS` and `SENT_PROTECTED_NUMBERS` in `.env.local` (comma-separated UUIDs and E.164 numbers). `src/lib/sent/guard.ts` refuses any request touching those IDs or numbers before it leaves the process, and `scripts/phase4/pool.ts` never hands out or deletes a profile that has a protected number. Never commit real agent UUIDs or real phone numbers—use fictional E.164 numbers (`+14155550100`, `+12125550101`) in docs, seeds, and tests.
 
 ## Layout
 
@@ -24,7 +26,8 @@ When developing against a Sender Profile that also hosts existing production age
 | `src/lib/mcp/`                                   | MCP broker: token auth, owner check, policy, idempotent writes                |
 | `src/lib/tools/`                                 | Agent tools, registered in `index.ts`                                         |
 | `src/lib/providers/`                             | Calendar, email, and search: interfaces, fakes, Composio, Google, and Exa     |
-| `src/lib/provisioning/`                          | Number pool, resumable signup/agent provisioning, upgrades, and teardown      |
+| `src/lib/provisioning/`                          | Signup, the profile pool, resumable agent setup, upgrades, and teardown       |
+| `src/lib/profile-clients.ts`                     | The Sent client for one tenant's profile, with that profile's own key         |
 | `src/lib/credentials.ts`, `vault.ts`             | AES-256-GCM encrypted per-tenant credentials and webhook secrets              |
 | `src/lib/approvals/`, `wakes.ts`, `reminders.ts` | Saved-action approvals (reply code & web `/approvals`) and agent wakes        |
 | `src/lib/jobs/`                                  | Durable Postgres job queue and workers                                        |
@@ -35,7 +38,9 @@ When developing against a Sender Profile that also hosts existing production age
 | `config/agent/`                                  | Unmodified upstream `open-instinct` reference (hashes verified by test)       |
 | `drizzle/`                                       | SQL migrations (`0001_roles.sql` is hand-written for RLS roles)               |
 | `dev/`                                           | Local Postgres runner, Sent/Google/Composio stubs, `doctor.ts`, `smoke.ts`    |
-| `scripts/phase0/`, `scripts/phase2/`, `phase3/`  | Opt-in live verification and provisioning scripts                             |
+| `scripts/phase0/`, `scripts/phase2/`, `phase3/`  | Opt-in live verification scripts                                              |
+| `scripts/phase4/`                                | Operator commands that check, fill, and empty the pool of Sender Profiles     |
+| `docs/`                                          | Why each user gets their own Sender Profile                                   |
 | `tests/`                                         | Vitest suite. Global `fetch` is blocked. `*.db.test.ts` gets a real Postgres. |
 
 ## Commands
@@ -47,6 +52,7 @@ When developing against a Sender Profile that also hosts existing production age
 - `npm run doctor` — offline diagnostic check of Node, env schema, and Postgres (`-- --check-sent` tests `SENT_DM_API_KEY` read-only auth).
 - `npm run local`, then `npm run chat -- --as maya|sam|stranger` — interactive local chat (requires `ANTHROPIC_API_KEY`).
 - `npm run db:generate -- --name <change>` — generate a Drizzle migration after changing `src/lib/db/schema.ts`.
+- `npm run profiles:check`, `profiles:save-template`, `profiles:fill`, `profiles:delete` — live pool commands. Run them only when the user asks.
 - `npm run db:migrate` — apply migrations; `npm run worker` — run the standalone job worker.
 
 ## Adding a tool
@@ -74,11 +80,13 @@ Any new table with `tenant_id` must enable the `ownRows()` policy and `FORCE ROW
 ## Sent API v3 & webhook invariants
 
 - Route all Sent HTTP calls through `SentClient` in `src/lib/sent/client.ts`.
-- Use canonical env var names: `SENT_DM_API_KEY` (profile key), `SENT_SANDBOX_MODE=true` (JSON boolean `"sandbox": true` on `POST /v3/messages`), `SENT_LIVE_CALLS_ENABLED=false` (gates non-sandboxable `/v3/agents/*`), and `SENT_DM_WEBHOOK_SECRET` (optional standalone webhook secret; per-agent secrets live encrypted in Postgres).
+- Use canonical env var names: `SENT_DM_API_KEY` (a test profile's key, for scripts and `doctor` only), `SENT_SANDBOX_MODE=true` (JSON boolean `"sandbox": true` on `POST /v3/messages`), `SENT_LIVE_CALLS_ENABLED=false` (gates non-sandboxable `/v3/agents/*`), and `SENT_DM_WEBHOOK_SECRET` (optional standalone webhook secret; per-agent secrets live encrypted in Postgres).
 - Remember the three endpoints that always execute live even with `"sandbox": true`: `DELETE /v3/webhooks/{id}`, `DELETE /v3/sender-profiles/{id}`, and `POST /v3/channels/whatsapp`.
 - Every `POST`, `PUT`, and `PATCH` requires a deterministic `Idempotency-Key` matching `^[A-Za-z0-9_-]{1,255}$` (Sent silently ignores invalid keys, so `SentTransport` rejects them).
 - `SentTransport` never retries automatically. Treat `5xx` and `409 CONFLICT_001` (`outcomeUnknown: true`) by reading state before retrying.
-- Use `SENT_ORG_API_KEY` only for organization-level Sender Profile operations; derive any `x-profile-id` strictly from trusted server-side state.
+- Only `scripts/phase4` uses `SENT_ORG_API_KEY`, and it never goes on the server. App code gets a tenant's client from `app.sentFor(connection.accountId)`, which uses that profile's own key.
+- Never put a used Sender Profile back in the pool, and never delete one that isn't in `sender_profiles`.
+- A profile's `api_key` and a webhook's `signing_secret` appear once. Store them before doing anything else.
 - Verify v2 (Svix) webhooks over raw bytes (`{webhook-id}.{webhook-timestamp}.{rawBody}`), support multiple space-separated `v1,{base64}` rotation signatures with `timingSafeEqual`, reject timestamp skew >300s, return 2xx only after storing the event, and deduplicate on `webhook-id`.
 - Queue follow-up Sent calls as Postgres jobs in the same transaction (job payloads hold IDs only).
 

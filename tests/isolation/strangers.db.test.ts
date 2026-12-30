@@ -19,7 +19,7 @@ async function maya(): Promise<Person> {
 const search = (person: Person) => person.call("memory_search", {});
 
 function instanceOf(person: Person, phone: string) {
-  const contactId = world.stub.contactId(phone);
+  const contactId = world.stub.contactId(person.sentAgentId, phone);
   return world.stub
     .instances(person.sentAgentId)
     .find((i) => i.contactId === contactId)!;
@@ -126,7 +126,7 @@ describe("someone who isn't the owner", () => {
     // Opened by someone else with no webhook at all. The owner's next call notices it.
     world.pass(6 * MINUTE);
     const quiet = newPhone();
-    await world.app.sent.instances.create(
+    await person.sent.instances.create(
       person.sentAgentId,
       { instances: [{ phone_number: quiet }] },
       { idempotencyKey: crypto.randomUUID() },
@@ -151,7 +151,7 @@ describe("when the owner check is unsure", () => {
 
   it("refuses before the owner has a conversation, and after it ends", async () => {
     const person = await maya();
-    await world.app.sent.instances.end(
+    await person.sent.instances.end(
       person.sentAgentId,
       instanceOf(person, person.phone).id,
     );
@@ -168,13 +168,13 @@ describe("when the owner check is unsure", () => {
     const person = await maya();
     const { sentAgentId } = person;
     const phones = Array.from({ length: 200 }, newPhone);
-    const { created } = await world.app.sent.instances.create(
+    const { created } = await person.sent.instances.create(
       sentAgentId,
       { instances: phones.map((phone_number) => ({ phone_number })) },
       { idempotencyKey: crypto.randomUUID() },
     );
     for (const { instance_id } of created)
-      await world.app.sent.instances.end(sentAgentId, instance_id);
+      await person.sent.instances.end(sentAgentId, instance_id);
     await world.settle();
     world.pass(6 * MINUTE);
     expect((await search(person)).text).toContain(SECRET);
@@ -254,6 +254,15 @@ describe("when the owner check is unsure", () => {
     world.nextTurn(async (turn) => {
       world.stub.faults.hidden.add(instanceOf(person, phone).id);
       world.stub.faults.list = "stale";
+      await expect
+        .poll(async () => {
+          const { rows } = await world.database.admin.query(
+            "select 1 from agents where id = $1 and stranger_cooldown_until is not null",
+            [person.connectionId],
+          );
+          return rows.length;
+        })
+        .toBe(1);
       answers.push(await turn.call("memory_search", {}));
     });
     await world.stub.receiveText(person.sentAgentId, phone, "Hi");
@@ -267,7 +276,7 @@ describe("when the owner check is unsure", () => {
   it("lets a stranger through only if Sent omits them from the list before any webhook lands", async () => {
     const person = await maya();
     const quiet = newPhone();
-    const { created } = await world.app.sent.instances.create(
+    const { created } = await person.sent.instances.create(
       person.sentAgentId,
       { instances: [{ phone_number: quiet }] },
       { idempotencyKey: crypto.randomUUID() },

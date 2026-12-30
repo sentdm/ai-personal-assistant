@@ -227,5 +227,10 @@ it("audits every call without its contents", async () => {
     { event: "memory_save", outcome: "ok" },
     { event: "memory_search", outcome: "ok" },
   ]);
-  expect(JSON.stringify(rows)).not.toMatch(/4417|gate/);
+  // Random IDs can hold any digits.
+  const withoutIds = JSON.stringify(rows).replaceAll(
+    /[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12}/g,
+    "",
+  );
+  expect(withoutIds).not.toMatch(/4417|gate/);
 });

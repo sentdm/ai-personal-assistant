@@ -150,7 +150,10 @@ export function refusal(
   const body = request.body
     ? (JSON.parse(request.body) as Record<string, unknown>)
     : {};
-  const reason = protectedRefusal({ ...request, body }, protectedResources);
+  const reason = protectedRefusal(
+    { ...request, body },
+    { resources: protectedResources },
+  );
   if (reason) return reason;
   if (request.method === "GET") return undefined;
 

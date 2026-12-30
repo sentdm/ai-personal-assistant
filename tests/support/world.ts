@@ -1,6 +1,7 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { afterEach } from "vitest";
 import type { App } from "@/lib/app";
+import { senderProfiles } from "@/lib/db/schema";
 import { runDueJobs } from "@/lib/jobs/run";
 import { saveCredential } from "@/lib/credentials";
 import { fakeProviders, type Providers } from "@/lib/providers";
@@ -10,12 +11,19 @@ import type { Page } from "@/lib/web/fetch-page";
 import { createBroker } from "@/lib/mcp/broker";
 import { connectionByToken } from "@/lib/mcp/connections";
 import { handleMcpRequest } from "@/lib/mcp/handler";
+import { profileClients } from "@/lib/profile-clients";
+import {
+  profileKeyFor,
+  type TenantProfile,
+} from "@/lib/provisioning/profile-pool";
 import { SentClient } from "@/lib/sent/client";
+import type { CreateAgentRequest } from "@/lib/sent/types";
 import { TOOLS } from "@/lib/tools";
 import { createVault } from "@/lib/vault";
 import { handleAgentWebhook } from "@/lib/webhooks/agent-events";
 import {
-  connectAgent,
+  provisionAgent,
+  registerUser,
   type ConnectedAgent,
   type NewUser,
 } from "../../dev/connect-agent";
@@ -55,6 +63,8 @@ export function newPhone(): string {
 
 export interface Person extends ConnectedAgent {
   phone: string;
+  /** Acts as their Sender Profile. The app gets this same client, so a test can watch it. */
+  sent: SentClient;
   /** Text the agent, and wait until the turn and every job it caused are done. */
   text(message: string, turn?: Brain): Promise<string[]>;
   /** Call a tool the way Sent would for this agent, outside any turn. */
@@ -80,6 +90,7 @@ export class World {
   /** Our app's calendar goes through this when the world is made with `calendar: "google"`. */
   readonly google: GoogleStub;
   readonly #calendar: "fake" | "google";
+  readonly #clients = new Map<string, SentClient>();
 
   constructor(
     readonly database: TestDatabase,
@@ -96,6 +107,13 @@ export class World {
         abortable(this.#serve(new Request(url, init)), init?.signal),
     });
     const vault = createVault(randomBytes(32), "test");
+    const store = {
+      vault,
+      // Opened once the file's tests start.
+      get db() {
+        return database.db;
+      },
+    };
     let openGoogle: Providers["calendar"];
     const google = (tenantId: string) =>
       (openGoogle ??= googleCalendar({
@@ -107,9 +125,8 @@ export class World {
         fetch: (url, init) => this.google.fetch(url, init),
       }))(tenantId);
     this.app = {
-      // Opened once the file's tests start.
       get db() {
-        return database.db;
+        return store.db;
       },
       get providers() {
         return {
@@ -128,14 +145,29 @@ export class World {
         ...{ toolMs: 1_000, ownerCheckMs: 300 },
         ...{ statusMs: 300, addressMs: 100 },
       },
-      sent: new SentClient({
-        apiKey: this.stub.apiKey,
+      sentFor: profileClients(store, (apiKey) => this.client(apiKey)),
+      // Nothing of it should be left in an agent that has our own definition.
+      agentTemplateId: this.stub.addTemplate({
+        basics: { goal: "The template's goal." },
+        skills: [{ id: "t", name: "Template skill", markdown: "Template." }],
+      }),
+    };
+  }
+
+  /** Talks to the stub with this key, and is the same one each time. */
+  client(apiKey: string): SentClient {
+    let client = this.#clients.get(apiKey);
+    if (!client) {
+      client = new SentClient({
+        apiKey,
         baseUrl: "http://127.0.0.1:9",
         timeoutMs: 1_000,
         fetch: (url, init) =>
           abortable(this.stub.handle(new Request(url, init)), init?.signal),
-      }),
-    };
+      });
+      this.#clients.set(apiKey, client);
+    }
+    return client;
   }
 
   reset(): void {
@@ -165,17 +197,48 @@ export class World {
     return handleAgentWebhook(this.app, pathname.split("/").at(-1)!, request);
   }
 
-  async addPerson(user: Omit<NewUser, "phone"> & { phone?: string }) {
-    const phone = user.phone ?? newPhone();
-    const agent = await connectAgent(
-      this.app,
-      { ...user, phone },
+  /** Put a ready Sender Profile in the pool, or give it to a tenant at once. */
+  async addProfile(tenantId?: string): Promise<TenantProfile> {
+    const org = this.client(this.stub.orgKey);
+    const id = randomUUID();
+    const { id: sentProfileId, api_key } = await org.senderProfiles.create(
       {
-        appUrl: APP_URL,
-        accountId: this.stub.accountId,
-        definition: { name: `${user.name}'s assistant` },
+        ...{ name: `Assistant ${id}`, short_name: "ASSISTANT" },
+        billing: { inherit: true },
+        channels: { sms: { country: "US", number_type: "TEN_DLC" } },
+        compliance: { brand: { inherit: true }, campaign: { inherit: true } },
       },
+      { idempotencyKey: `profile-${id}` },
     );
+    const { channels } = await org.senderProfiles.get(sentProfileId);
+    const phone = channels!.sms![0]!.numbers![0]!.sender_value!;
+    await this.app.db.system((tx) =>
+      tx.insert(senderProfiles).values({
+        ...{ id, sentProfileId, phone, writeKey: `profile-${id}` },
+        apiKey: this.app.vault.encrypt(api_key!, profileKeyFor(id)),
+        status: tenantId ? "assigned" : "available",
+        tenantId: tenantId ?? null,
+      }),
+    );
+    return { sentProfileId, phone };
+  }
+
+  async addPerson({
+    definition,
+    ...user
+  }: Omit<NewUser, "phone"> & {
+    phone?: string;
+    definition?: Partial<CreateAgentRequest>;
+  }) {
+    const phone = user.phone ?? newPhone();
+    const key = randomUUID();
+    const { tenantId } = await registerUser(this.app, { ...user, phone }, key);
+    const { sentProfileId } = await this.addProfile(tenantId);
+    const agent = await provisionAgent(this.app, key, {
+      appUrl: APP_URL,
+      accountId: sentProfileId,
+      definition: { name: `${user.name}'s assistant`, ...definition },
+    });
     if (this.#calendar === "google")
       await saveCredential(this.app, agent.tenantId, {
         provider: "google",
@@ -185,6 +248,7 @@ export class World {
     const person: Person = {
       ...agent,
       phone,
+      sent: await this.app.sentFor(sentProfileId),
       text: (message, turn) =>
         this.textAs(phone, agent.sentAgentId, message, turn),
       call: (tool, args) => this.callAs(agent.token, tool, args),

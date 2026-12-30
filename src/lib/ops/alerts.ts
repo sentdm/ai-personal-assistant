@@ -30,6 +30,13 @@ export type OpsAlert =
       wakeId: string;
       status: "silent" | "failed";
       reason: string;
+    }
+  | {
+      /** A departed tenant's Sender Profile has cooled off. Run `npm run profiles:delete`. */
+      kind: "profile_deletion_due";
+      tenantId: string;
+      profileRowId: string;
+      daysOverdue: number;
     };
 
 export interface OpsSummary {

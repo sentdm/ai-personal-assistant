@@ -1,20 +1,32 @@
 /**
- * Connect the live user's Google Calendar: `npm run google:connect`, after `live:provision
- * register`. With `-- check` it tests Google's behavior with one temporary event.
+ * Connect the Google Calendar of the user with OWNER_PHONE: `npm run google:connect`, after they
+ * have signed up. With `-- check` it tests Google's behavior with one temporary event.
  */
+import { and, eq } from "drizzle-orm";
 import { readCredential, saveCredential } from "@/lib/credentials";
+import { tenants, users } from "@/lib/db/schema";
 import { requireEnv } from "@/lib/env";
-import { findProvision } from "../../dev/connect-agent";
 import { checkAssumptions, signIn } from "./google";
-import { KEY, withLiveApp } from "./lib";
+import { withLiveApp } from "./lib";
 
 void withLiveApp(async (app) => {
   const google = {
     clientId: requireEnv("GOOGLE_CLIENT_ID"),
     clientSecret: requireEnv("GOOGLE_CLIENT_SECRET"),
   };
-  const user = await findProvision(app, KEY);
-  if (!user) throw new Error("Run `npm run live:provision -- register` first.");
+  const [user] = await app.db.system((tx) =>
+    tx
+      .select({ tenantId: tenants.id })
+      .from(tenants)
+      .innerJoin(users, eq(users.id, tenants.userId))
+      .where(
+        and(
+          eq(users.phone, requireEnv("OWNER_PHONE")),
+          eq(tenants.status, "active"),
+        ),
+      ),
+  );
+  if (!user) throw new Error("Nobody with OWNER_PHONE has signed up yet.");
   if (process.argv[2] === "check") {
     const token = await readCredential(app, user.tenantId, "google");
     if (!token) throw new Error("Connect a calendar first.");

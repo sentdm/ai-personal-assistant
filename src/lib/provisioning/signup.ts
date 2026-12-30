@@ -1,5 +1,5 @@
 import "server-only";
-import { and, eq, inArray, isNotNull, ne } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, ne, sql } from "drizzle-orm";
 import type { App } from "@/lib/app";
 import {
   consents,
@@ -12,10 +12,10 @@ import { enqueue } from "@/lib/jobs/queue";
 import { loadAgentDefinition } from "./agent-definition";
 import {
   addToWaitlist,
-  markNumberAssigned,
-  PILOT_NUMBER_CAP,
-  reserveNumberInTx,
-} from "./number-pool";
+  markProfileAssigned,
+  profileOfTenant,
+  reserveProfileInTx,
+} from "./profile-pool";
 import { findProvision, provisionAgent } from "./provisioner";
 
 export type SignupResult =
@@ -25,15 +25,15 @@ export type SignupResult =
       userId: string;
       senderNumber: string;
       provisionKey: string;
-      /** Whether the agent is live. The number is reserved before it is. */
+      /** Whether the agent is live. The profile and its number are reserved before it is. */
       ready: boolean;
     }
   | { status: "waitlisted" };
 
 /**
- * Atomic pilot signup: reserves a number from the 49-number campaign pool under an advisory
+ * Atomic pilot signup: reserves a ready-made Sender Profile with its number under an advisory
  * lock, records user/workspace/tenant/consent/provision and queues `provision_agent`, or adds
- * the caller to `waitlist` if no slot is free.
+ * the caller to `waitlist` if none is free.
  *
  * Someone who deleted their account gets a new tenant. The old one stays revoked, and its
  * finished `provision_agent` job would keep a new one from being queued.
@@ -45,10 +45,8 @@ export async function signupForPilot(
     name: string;
     timeZone?: string;
     authUserId?: string;
-    accountId: string;
     appUrl: string;
     consentVersion?: string;
-    cap?: number;
   },
 ): Promise<SignupResult> {
   const {
@@ -56,10 +54,8 @@ export async function signupForPilot(
     name,
     timeZone = "America/New_York",
     authUserId,
-    accountId,
     appUrl,
     consentVersion = "v1",
-    cap = PILOT_NUMBER_CAP,
   } = input;
   const now = app.now();
 
@@ -100,7 +96,6 @@ export async function signupForPilot(
             senderNumber: existingProv.senderNumber,
             provisionKey: key,
             ready: Boolean(existingProv.finishedAt),
-            alreadyCreated: true,
           };
         }
       }
@@ -118,7 +113,7 @@ export async function signupForPilot(
             ),
           );
 
-      // Create routing rows inside the same transaction so we can reserve a number atomically;
+      // Create routing rows inside the same transaction so we can reserve a profile atomically;
       // if the pool is full we throw a sentinel to roll back the new rows cleanly.
       if (!userId) {
         const [u] = await tx
@@ -156,13 +151,8 @@ export async function signupForPilot(
         tenantId = t!.id;
       }
 
-      const slot = await reserveNumberInTx(tx, {
-        accountId,
-        tenantId,
-        now,
-        cap,
-      });
-      if (!slot.ok) {
+      const profile = await reserveProfileInTx(tx, { tenantId, now });
+      if (!profile) {
         // Throw to roll back newly created user/workspace/tenant rows cleanly.
         throw new PoolExhaustedSignal();
       }
@@ -170,16 +160,28 @@ export async function signupForPilot(
       const provisionKey = `tenant:${tenantId}`;
       await tx
         .insert(provisions)
-        .values({ key: provisionKey, tenantId, senderNumber: slot.phone })
+        .values({ key: provisionKey, tenantId, senderNumber: profile.phone })
         .onConflictDoUpdate({
           target: provisions.key,
-          set: { senderNumber: slot.phone },
+          set: { senderNumber: profile.phone },
         });
+
+      // Scope RLS to the tenant resolved above. Consent and the provisioning job
+      // must commit together so a worker never sees a job without its opt-in.
+      await tx.execute(
+        sql`select set_config('app.tenant_id', ${tenantId}, true)`,
+      );
+      await tx.insert(consents).values({
+        tenantId,
+        channel: "sms",
+        version: consentVersion,
+        grantedAt: now,
+      });
 
       await enqueue(tx, {
         kind: "provision_agent",
         tenantId,
-        payload: { provisionKey, accountId, appUrl },
+        payload: { provisionKey, appUrl },
         runAt: now,
         dedupeKey: `provision:${provisionKey}`,
       });
@@ -188,10 +190,9 @@ export async function signupForPilot(
         ok: true as const,
         tenantId,
         userId,
-        senderNumber: slot.phone,
+        senderNumber: profile.phone,
         provisionKey,
         ready: false,
-        alreadyCreated: false,
       };
     })
     .catch((error: unknown) => {
@@ -200,19 +201,8 @@ export async function signupForPilot(
     });
 
   if (!reserved.ok) {
-    await addToWaitlist(app.db, { phone, name, timeZone, now });
+    await addToWaitlist(app.db, { phone, name, timeZone, now, consentVersion });
     return { status: "waitlisted" };
-  }
-
-  if (!reserved.alreadyCreated) {
-    await app.db.tenant(reserved.tenantId, (tx) =>
-      tx.insert(consents).values({
-        tenantId: reserved.tenantId,
-        channel: "sms",
-        version: consentVersion,
-        grantedAt: now,
-      }),
-    );
   }
 
   return {
@@ -249,21 +239,32 @@ export async function isAgentReady(
 /** Resumable worker job handler for `provision_agent`. */
 export async function runProvisionJob(
   app: App,
-  payload: { provisionKey: string; accountId: string; appUrl: string },
+  payload: { provisionKey: string; appUrl: string },
 ): Promise<void> {
   const row = await findProvision(app, payload.provisionKey);
-  if (!row || row.finishedAt) return;
-  if (!row.senderNumber)
-    throw new Error(`Provision ${payload.provisionKey} has no sender number.`);
+  if (!row) return;
+  if (!row.finishedAt) await setUpAgent(app, row, payload.appUrl);
+  // Separate, so a retry still gets here if only this failed.
+  await markProfileAssigned(app.db, row.tenantId);
+}
 
-  await provisionAgent(app, payload.provisionKey, {
-    appUrl: payload.appUrl,
-    accountId: payload.accountId,
+async function setUpAgent(
+  app: App,
+  { key, tenantId }: { key: string; tenantId: string },
+  appUrl: string,
+): Promise<void> {
+  const profile = await profileOfTenant(app.db, tenantId);
+  if (!profile) throw new Error(`Provision ${key} has no Sender Profile.`);
+  await provisionAgent(app, key, {
+    appUrl,
+    accountId: profile.sentProfileId,
     definition: {
       name: "Personal Assistant",
+      // Everything below overrides the template, so the repo decides what the agent does.
+      ...(app.agentTemplateId && { template_id: app.agentTemplateId }),
       ...loadAgentDefinition(app.tools),
       channels: {
-        sender_ids: [row.senderNumber],
+        sender_ids: [profile.phone],
         numbers_on_demand: false,
         templates_on_demand: false,
       },
@@ -277,7 +278,6 @@ export async function runProvisionJob(
       limits: { lifetime: { type: "continuous" } },
     },
   });
-  await markNumberAssigned(app.db, row.senderNumber, row.tenantId);
 }
 
 class PoolExhaustedSignal extends Error {}

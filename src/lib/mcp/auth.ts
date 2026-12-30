@@ -11,7 +11,7 @@ export interface McpConnection {
   tenantId: string;
   userId: string;
   workspaceId: string;
-  /** The shared Sender Profile. It never identifies a user without agentId. */
+  /** The tenant's own Sender Profile. */
   accountId: string;
   /** Sent's ID for the agent. */
   agentId: string;

@@ -14,13 +14,13 @@ const database = setUpDatabase();
 let maya: string;
 let sam: string;
 
-/** These find the tenant or coordinate the shared number pool, so they can't be behind RLS. */
+/** These find the tenant or hand out Sender Profiles, so they can't be behind RLS. */
 const ROUTING_TABLES = [
   "agents",
   "file_links",
   "jobs",
-  "phone_numbers",
   "provisions",
+  "sender_profiles",
 ];
 
 beforeAll(async () => {

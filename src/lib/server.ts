@@ -9,7 +9,8 @@ import {
   fakeProviders,
   realProviders,
 } from "@/lib/providers";
-import { createProfileClient } from "@/lib/sent/client";
+import { profileClients } from "@/lib/profile-clients";
+import { profileClientFactory } from "@/lib/sent/client";
 import { toolsFor } from "@/lib/tools";
 import { vaultFromEnv } from "@/lib/vault";
 
@@ -23,7 +24,7 @@ export function getApp(): App {
 function createApp(): App {
   // Read every secret before opening a pool, so a missing one leaves nothing behind.
   const vault = vaultFromEnv();
-  const sent = createProfileClient(requireEnv("SENT_DM_API_KEY"));
+  const connect = profileClientFactory();
   const db = createDatabase(requireEnv("DATABASE_URL"));
   // Fakes work only with a stub on this machine. A real person gets the tools that really work.
   const env = getEnv();
@@ -33,7 +34,10 @@ function createApp(): App {
     : realProviders(env, { db, vault, composio });
   return {
     vault,
-    sent,
+    sentFor: profileClients({ db, vault }, connect),
+    ...(env.SENT_AGENT_TEMPLATE_ID && {
+      agentTemplateId: env.SENT_AGENT_TEMPLATE_ID,
+    }),
     db,
     providers,
     ...(composio && { composio }),

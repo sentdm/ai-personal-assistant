@@ -29,12 +29,13 @@ import {
   wakes,
 } from "@/lib/db/schema";
 import { SentApiError } from "@/lib/sent/errors";
-import { releaseNumber } from "./number-pool";
+import { profileOfTenant, releaseProfile } from "./profile-pool";
 
 export interface TeardownResult {
   tenantId: string;
   deletedAgentId: string | null;
-  releasedNumber: string | null;
+  /** Still on their Sender Profile, which an operator deletes after it cools off. */
+  coolingNumber: string | null;
 }
 
 /**
@@ -42,7 +43,7 @@ export interface TeardownResult {
  * 1. Immediately disable agent/tenant/user and revoke web sessions so no credential works.
  * 2. Cancel queued jobs, deny pending approvals, and delete encrypted external credentials.
  * 3. Revoke/delete MCP server, stop and delete the Sent agent (which removes its webhook).
- * 4. Return the sender number to cooling-off (never removes a number from Sent).
+ * 4. Let the tenant's Sender Profile cool off. An operator script deletes it later.
  * 5. Erase private tenant data (keeping immutable audit_log rows).
  */
 export async function teardownTenant(
@@ -70,7 +71,7 @@ export async function teardownTenant(
       .set({ status: "disabled" })
       .where(eq(agents.tenantId, tenantId))
       .returning({
-        id: agents.id,
+        accountId: agents.sentAccountId,
         sentAgentId: agents.sentAgentId,
       });
 
@@ -118,17 +119,20 @@ export async function teardownTenant(
       .where(
         and(
           eq(jobs.tenantId, tenantId),
+          // Running this again must not lose the reminder to delete their profile.
+          ne(jobs.kind, "profile_deletion_due"),
           inArray(jobs.status, ["queued", "running"]),
         ),
       );
 
     return {
+      accountId: agentRows[0]?.accountId,
       sentAgentId: agentRows[0]?.sentAgentId ?? prov?.sentAgentId ?? null,
       mcpServerId: prov?.mcpServerId ?? null,
     };
   });
 
-  if (!target) return { tenantId, deletedAgentId: null, releasedNumber: null };
+  if (!target) return { tenantId, deletedAgentId: null, coolingNumber: null };
 
   // 2. Deny pending approvals/actions, revoke Composio connected accounts, and wipe credentials.
   await revokeAllTenantIntegrations(app, tenantId);
@@ -148,17 +152,21 @@ export async function teardownTenant(
   let deletedAgentId: string | null = null;
   if (target.sentAgentId) {
     const agentId = target.sentAgentId;
+    // Setup may have stopped before our own row for the agent existed.
+    const accountId =
+      target.accountId ??
+      (await profileOfTenant(app.db, tenantId))?.sentProfileId;
+    if (!accountId) throw new Error("The agent has no Sender Profile.");
+    const sent = await app.sentFor(accountId);
     try {
-      const live = await app.sent.agents.get(agentId);
-      const serverIds = new Set<string>(
-        (live.connected_mcp_servers ?? [])
-          .map((s) => s.id)
-          .filter((id): id is string => Boolean(id)),
+      const live = await sent.agents.get(agentId);
+      const serverIds = new Set(
+        (live.connected_mcp_servers ?? []).map((s) => s.server_id),
       );
       if (target.mcpServerId) serverIds.add(target.mcpServerId);
       for (const serverId of serverIds) {
         // L7 proved empty-grant applies immediately before server deletion.
-        await app.sent.mcpServers
+        await sent.mcpServers
           .setGrant(
             agentId,
             serverId,
@@ -168,25 +176,23 @@ export async function teardownTenant(
             },
           )
           .catch(ignoreNotFound);
-        await app.sent.mcpServers
-          .delete(agentId, serverId)
-          .catch(ignoreNotFound);
+        await sent.mcpServers.delete(agentId, serverId).catch(ignoreNotFound);
       }
       if (live.status === "live" || live.status === "paused") {
-        await app.sent.agents
+        await sent.agents
           .stop(agentId, { idempotencyKey: `td-stop-${tenantId}` })
           .catch(ignoreNotFound);
       }
-      await app.sent.agents.delete(agentId).catch(ignoreNotFound);
+      await sent.agents.delete(agentId).catch(ignoreNotFound);
       deletedAgentId = agentId;
     } catch (error) {
       if (!isNotFound(error)) throw error;
     }
   }
 
-  // 4. Return number to cooling-off pool (never release from Sent).
-  const releasedNumber =
-    (await releaseNumber(app.db, { tenantId, now, coolingMs })) ?? null;
+  // 4. The agent is gone, so nothing uses the profile any more.
+  const coolingNumber =
+    (await releaseProfile(app.db, { tenantId, now, coolingMs })) ?? null;
 
   // 5. Erase tenant private data while keeping immutable audit_log trail.
   await app.db.tenant(tenantId, async (tx) => {
@@ -218,7 +224,7 @@ export async function teardownTenant(
     await tx.delete(agents).where(eq(agents.tenantId, tenantId));
   });
 
-  return { tenantId, deletedAgentId, releasedNumber };
+  return { tenantId, deletedAgentId, coolingNumber };
 }
 
 function isNotFound(error: unknown): boolean {

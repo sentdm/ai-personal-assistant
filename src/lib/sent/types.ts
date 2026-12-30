@@ -1,7 +1,7 @@
 import "server-only";
 /**
  * Request types for the Sent v3 API, limited to the operations this app uses.
- * Source: https://docs.sent.dm/api/openapi/v3, read 2026-12-26.
+ * Source: https://docs.sent.dm/api/openapi/v3, read 2026-12-30.
  */
 
 export type JsonValue =
@@ -130,6 +130,17 @@ export interface CreateAgentRequest extends AgentDefinition {
   name: string;
   /** A single emoji. */
   icon?: string;
+  /** Start from this agent template. The sections sent beside it override the template's. */
+  template_id?: string;
+}
+
+export interface CreateAgentTemplateRequest {
+  /** Sent refuses with 409 VALIDATION_001 while the agent's definition is being written. */
+  agent_id: string;
+  /** At most 120 characters. */
+  name?: string;
+  /** At most 500 characters. */
+  description?: string;
 }
 
 export interface UpdateGuardrailsRequest {

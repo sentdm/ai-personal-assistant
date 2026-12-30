@@ -1,18 +1,21 @@
 /**
  * The whole system on this machine: Postgres, the Sent stub, the built app and the worker, with
- * two fictional users. Nothing here can reach Sent or a real phone.
+ * two fictional users who sign up from a pool of Sender Profiles. Nothing here can reach Sent or a
+ * real phone.
  */
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { parseEnv } from "node:util";
+import { eq } from "drizzle-orm";
 import type { App } from "@/lib/app";
-import { fakeEmails } from "@/lib/db/schema";
+import { agents, fakeEmails } from "@/lib/db/schema";
 import { isLoopback } from "@/lib/env";
 import { provider } from "@/lib/providers";
+import { isAgentReady, signupForPilot } from "@/lib/provisioning/signup";
+import { SentClient } from "@/lib/sent/client";
 import { fromLocal, localDay } from "@/lib/time";
-import { loadAgentDefinition } from "./agent-definition";
-import { connectAgent, type ConnectedAgent } from "./connect-agent";
+import { fillPool } from "../scripts/phase4/pool";
 import { appUrl, freePort, migrateDatabase, startPostgres } from "./postgres";
 import { serveStub, type StubServer } from "./sent-stub/server";
 import { SentStub, type Brain } from "./sent-stub/stub";
@@ -23,11 +26,17 @@ export const PEOPLE = {
 } as const;
 const STRANGER = "+14155550103";
 
+export interface LocalPerson {
+  tenantId: string;
+  connectionId: string;
+  sentAgentId: string;
+}
+
 export interface Local {
   app: App;
   stub: SentStub;
   server: StubServer;
-  people: Record<keyof typeof PEOPLE, ConnectedAgent>;
+  people: Record<keyof typeof PEOPLE, LocalPerson>;
   stop(): Promise<void>;
 }
 
@@ -68,7 +77,7 @@ export async function startLocal(options: {
     const env = localEnv({
       SENT_API_BASE_URL: server.url,
       SENT_LIVE_CALLS_ENABLED: "false",
-      SENT_DM_API_KEY: stub.apiKey,
+      SENT_AGENT_TEMPLATE_ID: stub.addTemplate({}),
       DATABASE_URL: appUrl(postgres.adminUrl()),
       CREDENTIAL_ENCRYPTION_KEY: randomBytes(32).toString("base64"),
       CREDENTIAL_ENCRYPTION_KEY_ID: "local",
@@ -94,14 +103,10 @@ export async function startLocal(options: {
     const { getApp } = await import("@/lib/server");
     const app = getApp();
     cleanup.push(() => app.db.close());
-    const agent = {
-      appUrl: url,
-      accountId: stub.accountId,
-      definition: { name: "Assistant", ...loadAgentDefinition(app.tools) },
-    };
+    await fillPoolFrom(stub, app, server.url);
     const people = {
-      maya: await connectAgent(app, PEOPLE.maya, agent),
-      sam: await connectAgent(app, PEOPLE.sam, agent),
+      maya: await signUp(app, PEOPLE.maya, url),
+      sam: await signUp(app, PEOPLE.sam, url),
     };
     await addFictionalData(app, people.maya, PEOPLE.maya.timeZone);
     server.phones.push(
@@ -119,6 +124,51 @@ export async function startLocal(options: {
     await stop();
     throw error;
   }
+}
+
+/** One profile each, bought the way an operator does it. Only this has the organization's key. */
+async function fillPoolFrom(
+  stub: SentStub,
+  { db, vault, now, agentTemplateId }: App,
+  baseUrl: string,
+): Promise<void> {
+  const connect = (apiKey: string) => new SentClient({ apiKey, baseUrl });
+  const { ready } = await fillPool(
+    {
+      ...{ db, vault, now, connect, org: connect(stub.orgKey) },
+      wait: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+      log: () => {},
+      protectedNumbers: [],
+    },
+    {
+      ...{ count: Object.keys(PEOPLE).length, waitMs: 0 },
+      ...{ campaignId: stub.campaigns[0]!.id, templateId: agentTemplateId },
+    },
+  );
+  if (ready !== Object.keys(PEOPLE).length)
+    throw new Error("The pool didn't fill.");
+}
+
+/** Sign up as the page does, and let the worker set up the agent. */
+async function signUp(
+  app: App,
+  person: (typeof PEOPLE)[keyof typeof PEOPLE],
+  url: string,
+): Promise<LocalPerson> {
+  const result = await signupForPilot(app, { ...person, appUrl: url });
+  if (result.status !== "provisioning") throw new Error("The pool is empty.");
+  const { tenantId } = result;
+  for (let attempt = 0; !(await isAgentReady(app, [tenantId])); attempt++) {
+    if (attempt >= 150) throw new Error("The worker didn't set up the agent.");
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+  const [agent] = await app.db.system((tx) =>
+    tx
+      .select({ connectionId: agents.id, sentAgentId: agents.sentAgentId })
+      .from(agents)
+      .where(eq(agents.tenantId, tenantId)),
+  );
+  return { tenantId, ...agent! };
 }
 
 function start(
@@ -164,7 +214,7 @@ async function answering(url: string): Promise<void> {
 /** Something to ask about: two events and three emails, one of them hostile. */
 async function addFictionalData(
   app: App,
-  { tenantId }: ConnectedAgent,
+  { tenantId }: LocalPerson,
   timeZone: string,
 ): Promise<void> {
   const today = localDay(app.now(), timeZone);

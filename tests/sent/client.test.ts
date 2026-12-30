@@ -83,6 +83,46 @@ const calls: [string, unknown, (sent: SentClient) => Promise<unknown>][] = [
     (s) => s.senderProfiles.get(PROFILE),
   ],
   [
+    "DELETE /v3/sender-profiles/{id}",
+    undefined,
+    (s) => s.allowingDeletionOf(PROFILE).senderProfiles.delete(PROFILE),
+  ],
+  [
+    "GET /v3/agents/templates",
+    { items: [{ id: "t1", scope: "organization" }] },
+    (s) => s.agentTemplates.list(),
+  ],
+  [
+    "POST /v3/agents/templates",
+    { id: "t1", scope: "organization" },
+    (s) =>
+      s.agentTemplates.create(
+        { agent_id: "a1", name: "Assistant", description: "Helps." },
+        write,
+      ),
+  ],
+  [
+    "GET /v3/channels/sms/US/TEN_DLC/campaigns",
+    [{ id: "c1", status: "ACTIVE", inherit: false }],
+    (s) => s.tenDlc.listCampaigns(),
+  ],
+  [
+    "GET /v3/channels/{channel}/{country}/{type}/numbers",
+    { numbers: [] },
+    (s) => s.tenDlc.listNumbers({ campaign_id: "c1" }),
+  ],
+  [
+    "GET /v3/channels/{channel}/{country}/compliance",
+    { number_types: [] },
+    (s) => s.tenDlc.getRules(),
+  ],
+  ["GET /v3/agents/{id}/draft", { skills: [] }, (s) => s.agents.getDraft("a1")],
+  [
+    "GET /v3/agents/{id}/versions/{number}",
+    { skills: [] },
+    (s) => s.agents.getVersion("a1", 3),
+  ],
+  [
     "POST /v3/messages",
     { status: "QUEUED", recipients: [{ message_id: "m1" }] },
     (s) =>
@@ -339,6 +379,22 @@ describe("wrappers follow the published contract", () => {
 });
 
 describe("requests", () => {
+  it("won't accept skills without their text as a backup", async () => {
+    const shortened = answering({ skills: [{ id: "s1", name: "calendar" }] });
+    expect(
+      await failure(clientWith(shortened).agents.getVersion("a1", 1)),
+    ).toBeInstanceOf(SentResponseError);
+  });
+
+  it("accepts the empty answer Sent gives when it removes an MCP server", async () => {
+    const empty = vi.fn<typeof fetch>(
+      async () => new Response(null, { status: 204 }),
+    );
+    await expect(
+      clientWith(empty).mcpServers.delete("a1", "s1"),
+    ).resolves.toBeUndefined();
+  });
+
   it("encodes the number and query", async () => {
     const number = answering(voice);
     await clientWith(number).channels.getVoiceNumber(NUMBER);

@@ -1,9 +1,10 @@
 /**
  * A stand-in for Sent Agents that runs on this machine and can't reach a real person.
  *
- * It mirrors observed Sent Agents behavior locally. Passing
- * against it shows our code is right, not that Sent behaves this way. Where Sent's behavior is
- * unknown, there is an option, and tests use the worse case.
+ * It copies what we observed on the real Sent. Sender Profiles, templates and versions mostly
+ * follow the published contract instead. Passing against it shows our code is right, not that
+ * Sent behaves this way. Where Sent's behavior is unknown, there is an option, and tests use the
+ * worse case.
  */
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
 
@@ -63,10 +64,41 @@ interface McpServer {
   granted: string[];
 }
 
+interface SenderNumber {
+  number: string;
+  /** One number comes back as two sender IDs. GET /v3/channels lists only the first. */
+  sms: string;
+  other: string;
+}
+
+/** Its own key, number, agents and contacts. Nothing is shared with the next one. */
+interface Profile {
+  id: string;
+  name: string;
+  shortName: string;
+  apiKey: string;
+  numbers: SenderNumber[];
+  /** Reads left until the number is assigned. */
+  pendingReads: number;
+  contacts: Map<string, string>;
+  deleted: boolean;
+}
+
+interface Template {
+  id: string;
+  /** The organization, or the profile that saved it. */
+  ownerId: string;
+  name: string;
+  definition: Json;
+}
+
 interface Agent {
   id: string;
+  profileId: string;
   number: string;
   definition: Json;
+  /** The definition of each deployed version, the first one at 0. */
+  versions: Json[];
   status: "draft" | "live" | "stopped";
   changed: boolean;
   version: number;
@@ -112,6 +144,12 @@ export interface Faults {
   turnsSurviveStop: boolean;
   /** Answer a change to the spend cap as if it worked, and keep the old one. */
   ignoreCap: boolean;
+  /** How many times a new profile reads as PROVISIONING before it has its number. */
+  numberReads: number;
+  /** Give agents made from a template its webhook too. The contract says templates carry them. */
+  templateWebhook: boolean;
+  /** Add an agent's own skills to the template's, not replace them. The docs don't say. */
+  mergeSkills: boolean;
 }
 
 export function noFaults(): Faults {
@@ -125,8 +163,20 @@ export function noFaults(): Faults {
     missWakes: 0,
     turnsSurviveStop: true,
     ignoreCap: false,
+    numberReads: 0,
+    templateWebhook: false,
+    mergeSkills: false,
   };
 }
+
+/** What a template keeps. It leaves out the name, the numbers and the MCP servers. */
+const TEMPLATE_SECTIONS = ["basics", "models", "skills", "limits"];
+/** What GET …/draft and …/versions/{number} show. */
+const CONFIG_SECTIONS = [...TEMPLATE_SECTIONS, "channels", "webhooks"];
+const pick = (from: Json, keys: string[]): Json =>
+  structuredClone(
+    Object.fromEntries(keys.filter((k) => k in from).map((k) => [k, from[k]])),
+  );
 
 class HttpError extends Error {
   constructor(
@@ -138,26 +188,31 @@ class HttpError extends Error {
   }
 }
 
+const newKey = () => `stub_${randomBytes(16).toString("hex")}`;
+
 export class SentStub {
-  readonly accountId = randomUUID();
-  readonly apiKey = `stub_${randomBytes(16).toString("hex")}`;
+  readonly organizationId = randomUUID();
+  /** Creates and deletes profiles. Only the operator's scripts may hold it. */
+  readonly orgKey = newKey();
+  /** The organization's own, oldest first. */
+  readonly campaigns: { id: string; status: string }[] = [
+    { id: randomUUID(), status: "ACTIVE" },
+  ];
+  /** Numbers the organization holds on its campaign, which use up slots. */
+  readonly orgNumbers: string[] = [];
   /** Every text an agent sent. */
   readonly outbox: SentText[] = [];
   /** Every GET …/instances query observed, for asserting state-filtered owner checks. */
   readonly listQueries: { agentId: string; state: string | null }[] = [];
   readonly faults = noFaults();
-  /** The profile's own numbers. */
-  readonly numbers = ["+12125550100", "+12125550188"].map((number) => ({
-    ...{ number, sms: randomUUID(), other: randomUUID() },
-  }));
   brain: Brain;
   onText?: (text: SentText) => void;
 
   readonly #options: StubOptions;
+  readonly #profiles: Profile[] = [];
+  readonly #templates: Template[] = [];
   readonly #agents = new Map<string, Agent>();
-  /** Contacts belong to the profile, so one phone has one contact ID for every agent. */
-  readonly #contacts = new Map<string, string>();
-  readonly #replays = new Map<string, Response>();
+  readonly #replays = new Map<string, { text: string; response: Response }>();
   readonly #running = new Set<Promise<unknown>>();
   #sequence = 0;
 
@@ -168,9 +223,39 @@ export class SentStub {
 
   // What tests and the chat use ------------------------------------------
 
-  contactId(phone: string): string {
-    let id = this.#contacts.get(phone);
-    if (!id) this.#contacts.set(phone, (id = randomUUID()));
+  /** Every profile, with the ones that were deleted. */
+  get profiles(): readonly Readonly<Profile>[] {
+    return this.#profiles;
+  }
+
+  profile(id: string): Readonly<Profile> {
+    const found = this.#profiles.find((p) => p.id === id);
+    if (!found) throw new HttpError(404, "RESOURCE_001", "No such profile");
+    return found;
+  }
+
+  /** A second number on a profile. Sent gives an inheriting one only its first. */
+  addNumber(profileId: string): SenderNumber {
+    const number = nextNumber();
+    this.profile(profileId).numbers.push(number);
+    return number;
+  }
+
+  /** Contacts belong to a profile, so one phone is someone else to the next profile. */
+  contactId(agentId: string, phone: string): string {
+    const { contacts } = this.profile(this.#agent(agentId).profileId);
+    let id = contacts.get(phone);
+    if (!id) contacts.set(phone, (id = randomUUID()));
+    return id;
+  }
+
+  /** The organization's own template, saved from this definition. */
+  addTemplate(definition: Json): string {
+    const id = randomUUID();
+    this.#templates.push({
+      ...{ id, ownerId: this.organizationId, name: "Template" },
+      definition: pick(definition, TEMPLATE_SECTIONS),
+    });
     return id;
   }
 
@@ -195,7 +280,7 @@ export class SentStub {
     text: string,
   ): Promise<void> {
     const agent = this.#agent(agentId);
-    const contactId = this.contactId(from);
+    const contactId = this.contactId(agentId, from);
     const theirs = agent.instances.filter((i) => i.contactId === contactId);
     let instance = theirs.find((i) => i.state !== "ended");
     const ended = instance ? undefined : theirs.at(-1);
@@ -227,21 +312,32 @@ export class SentStub {
 
   async handle(request: Request): Promise<Response> {
     try {
-      if (request.headers.get("x-api-key") !== this.apiKey)
+      const apiKey = request.headers.get("x-api-key");
+      const profile = this.#profiles.find(
+        (p) => p.apiKey === apiKey && !p.deleted,
+      );
+      if (!profile && apiKey !== this.orgKey)
         throw new HttpError(401, "AUTH_002", "Invalid or missing API key");
       const key = request.headers.get("idempotency-key");
       const url = new URL(request.url);
-      const replayKey = key && `${request.method} ${url.pathname} ${key}`;
-      const replay = replayKey ? this.#replays.get(replayKey) : undefined;
-      if (replay) return replay.clone();
-
       const text = await request.text();
-      const response = await this.#route(
-        request.method,
-        url,
-        text ? (JSON.parse(text) as Json) : {},
-      );
-      if (replayKey) this.#replays.set(replayKey, response.clone());
+      const replayKey =
+        key && `${apiKey} ${request.method} ${url.pathname} ${key}`;
+      const replay = replayKey ? this.#replays.get(replayKey) : undefined;
+      if (replay && replay.text !== text)
+        throw new HttpError(
+          422,
+          "CONFLICT_005",
+          "This idempotency key was used with another request.",
+        );
+      if (replay) return replay.response.clone();
+
+      const body = text ? (JSON.parse(text) as Json) : {};
+      const response = profile
+        ? await this.#route(profile, request.method, url, body)
+        : this.#organizationRoute(request.method, url, body);
+      if (replayKey)
+        this.#replays.set(replayKey, { text, response: response.clone() });
       return response;
     } catch (error) {
       if (!(error instanceof HttpError)) throw error;
@@ -256,9 +352,142 @@ export class SentStub {
     }
   }
 
-  async #route(method: string, url: URL, body: Json): Promise<Response> {
-    const ok = (data: unknown, status = 200) =>
-      Response.json({ success: true, data, error: null }, { status });
+  /** What the organization's key can do here. The rest needs a profile's own key. */
+  #organizationRoute(method: string, url: URL, body: Json): Response {
+    const [, , resource, id] = url.pathname.split("/");
+    const { pathname } = url;
+    if (resource === "sender-profiles") {
+      const live = this.#profiles.filter((p) => !p.deleted);
+      if (!id && method === "POST") return this.#createProfile(body);
+      if (!id && method === "GET") {
+        const { items, has_more } = numberedPage(live.toReversed(), url);
+        return ok({
+          sender_profiles: items.map((p) => this.#describeProfile(p)),
+          pagination: { has_more },
+        });
+      }
+      const profile = live.find((p) => p.id === id);
+      if (!profile) throw new HttpError(404, "RESOURCE_001", "No such profile");
+      if (method === "DELETE") {
+        profile.deleted = true;
+        return new Response(null, { status: 204 });
+      }
+      if (method === "GET") {
+        if (profile.pendingReads > 0) profile.pendingReads -= 1;
+        return ok(this.#describeProfile(profile));
+      }
+    }
+    switch (`${method} ${pathname}`) {
+      case "GET /v3/agents/templates":
+        return ok({ items: this.#templatesFor(this.organizationId) });
+      case "POST /v3/agents/templates": {
+        const id = this.addTemplate(
+          this.#agent(String(body.agent_id)).definition,
+        );
+        return ok(
+          this.#templatesFor(this.organizationId).find((t) => t.id === id),
+          201,
+        );
+      }
+      case "GET /v3/channels/sms/US/TEN_DLC/campaigns":
+        return ok(this.campaigns.map((c) => ({ ...c, inherit: false })));
+      case "GET /v3/channels/sms/US/TEN_DLC/numbers":
+        return ok({
+          numbers: this.orgNumbers.map((sender_value) => ({
+            ...{ sender_value, status: "ACTIVE" },
+            campaign_id: this.campaigns[0]?.id,
+          })),
+        });
+      case "GET /v3/channels/sms/US/compliance":
+        return ok({
+          number_types: [
+            {
+              type: "TEN_DLC",
+              fees: [
+                {
+                  ...{ name: "Number", amount: 1.5, period: "MONTHS" },
+                  ...{ interval: 1, charge_on: "ACTIVATION" },
+                },
+              ],
+              eta: { value: 1, max_value: 3, unit: "DAYS" },
+            },
+          ],
+        });
+    }
+    throw new HttpError(404, "NOT_FOUND", `The stub has no ${pathname}`);
+  }
+
+  /** Follows the contract's rules for a profile that inherits, and nothing else. */
+  #createProfile(body: Json): Response {
+    const { name, short_name, channels, compliance } = body as {
+      name?: string;
+      short_name?: string;
+      channels?: { sms?: { number_type?: string; numbers?: unknown } };
+      compliance?: Record<"brand" | "campaign", { inherit?: boolean }>;
+    };
+    if (!name || !/^(?=.*[A-Za-z])[A-Za-z0-9 ]{3,11}$/.test(short_name ?? ""))
+      throw new HttpError(400, "VALIDATION_001", "Bad name or short_name");
+    if (!compliance?.brand?.inherit || !compliance.campaign?.inherit)
+      throw new HttpError(400, "VALIDATION_001", "The stub only inherits");
+    if (channels?.sms?.number_type !== "TEN_DLC" || channels.sms.numbers)
+      throw new HttpError(400, "VALIDATION_001", "Ask for one TEN_DLC number");
+    const profile: Profile = {
+      ...{ id: randomUUID(), name, shortName: short_name!, apiKey: newKey() },
+      ...{ numbers: [nextNumber()], contacts: new Map(), deleted: false },
+      // The read that finds it ready counts too.
+      pendingReads: this.faults.numberReads + 1,
+    };
+    this.#profiles.push(profile);
+    return ok(
+      { ...this.#describeProfile(profile), api_key: profile.apiKey },
+      202,
+    );
+  }
+
+  #describeProfile(profile: Profile): Json {
+    return {
+      ...{ id: profile.id, organization_id: this.organizationId },
+      ...{ name: profile.name, short_name: profile.shortName },
+      channels: this.#describeChannels(profile),
+      compliance: {
+        campaigns: this.campaigns.map((c) => ({ ...c, inherit: true })),
+      },
+    };
+  }
+
+  #describeChannels(profile: Profile): Json {
+    const status = profile.pendingReads > 0 ? "PROVISIONING" : "ACTIVE";
+    return {
+      customer_id: profile.id,
+      sms: [
+        {
+          ...{ country: "US", number_type: "TEN_DLC", status },
+          numbers: profile.numbers.map(({ number, sms }) =>
+            status === "ACTIVE"
+              ? { sender_id: sms, sender_value: number, status }
+              : { sender_value: null, status },
+          ),
+        },
+      ],
+    };
+  }
+
+  /** A profile sees its own and the organization's. */
+  #templatesFor(accountId: string): Json[] {
+    return this.#templates
+      .filter((t) => [accountId, this.organizationId].includes(t.ownerId))
+      .map(({ id, name, ownerId, definition }) => ({
+        ...{ id, name, owner_id: ownerId, definition },
+        scope: ownerId === this.organizationId ? "organization" : "profile",
+      }));
+  }
+
+  async #route(
+    profile: Profile,
+    method: string,
+    url: URL,
+    body: Json,
+  ): Promise<Response> {
     const [, version, resource, agentId, section, itemId, tail] =
       url.pathname.split("/");
     const route = [
@@ -272,14 +501,15 @@ export class SentStub {
       .filter(Boolean)
       .join(" ");
     if (version !== "v3") throw new HttpError(404, "NOT_FOUND", "Not found");
+    const own = this.agents.filter((a) => a.profileId === profile.id);
 
     switch (route) {
       case "POST agents":
-        return ok(this.#createAgent(body), 201);
+        return ok(this.#createAgent(profile, body), 201);
       case "GET agents":
         // Here the version is a plain number.
         return ok({
-          items: this.agents.map((a) => ({
+          items: own.map((a) => ({
             ...this.#describe(a),
             version: a.version || null,
           })),
@@ -288,39 +518,30 @@ export class SentStub {
         // Otherwise it reads one agent, below.
         if (agentId === "prerequisites")
           return ok({ ready: true, account_items: [] });
+        if (agentId === "templates")
+          return ok({ items: this.#templatesFor(profile.id) });
         break;
       case "GET channels":
-        return ok({
-          customer_id: this.accountId,
-          sms: [
-            {
-              numbers: this.numbers.map(({ number, sms }) => ({
-                ...{ sender_id: sms, sender_value: number, status: "ACTIVE" },
-              })),
-            },
-          ],
-        });
+        return ok(this.#describeChannels(profile));
       case "POST webhooks":
-        return ok(this.#createWebhook(body), 201);
+        return ok(this.#createWebhook(profile, body), 201);
       case "GET webhooks": {
-        const all = this.agents.flatMap((a) =>
-          a.webhook ? [describeWebhook(a.id, a.webhook)] : [],
+        const { items, has_more } = numberedPage(
+          own.flatMap((a) =>
+            a.webhook ? [describeWebhook(a.id, a.webhook)] : [],
+          ),
+          url,
         );
-        const size = Number(url.searchParams.get("page_size") ?? 20);
-        const start = (Number(url.searchParams.get("page") ?? 1) - 1) * size;
-        return ok({
-          webhooks: all.slice(start, start + size),
-          pagination: { has_more: start + size < all.length },
-        });
+        return ok({ webhooks: items, pagination: { has_more } });
       }
       case "DELETE webhooks :agent": {
-        const owner = this.agents.find((a) => a.webhook?.id === agentId);
+        const owner = own.find((a) => a.webhook?.id === agentId);
         if (!owner) throw new HttpError(404, "RESOURCE_001", "No such webhook");
         this.#agents.get(owner.id)!.webhook = undefined;
         return new Response(null, { status: 204 });
       }
     }
-    const agent = this.#agent(agentId ?? "");
+    const agent = this.#agent(agentId ?? "", profile);
     const instance = () => {
       const found = agent.instances.find((i) => i.id === itemId);
       if (!found) throw new HttpError(404, "RESOURCE_001", "No such instance");
@@ -330,6 +551,24 @@ export class SentStub {
     switch (route) {
       case "GET agents :agent":
         return ok(this.#describe(agent));
+      case "GET agents :agent draft":
+        return ok(pick(agent.definition, CONFIG_SECTIONS));
+      case "GET agents :agent versions :item": {
+        const saved = agent.versions[Number(itemId) - 1];
+        if (!saved) throw new HttpError(404, "RESOURCE_001", "No such version");
+        return ok({ number: Number(itemId), ...saved });
+      }
+      case "POST agents :agent stop":
+        agent.status = "stopped";
+        return ok(this.#describe(agent));
+      case "DELETE agents :agent":
+        if (agent.status === "live")
+          throw new HttpError(409, "CONFLICT_001", "Stop the agent first");
+        this.#agents.delete(agent.id);
+        return ok({
+          ...{ id: agent.id, deleted: true },
+          cascade_deleted_webhook_ids: agent.webhook ? [agent.webhook.id] : [],
+        });
       case "PATCH agents :agent draft":
         Object.assign(agent.definition, body);
         agent.changed = true;
@@ -359,6 +598,7 @@ export class SentStub {
         agent.changed = false;
         agent.status = "live";
         agent.version += 1;
+        agent.versions.push(pick(agent.definition, CONFIG_SECTIONS));
         return ok(this.#describe(agent));
       case "POST agents :agent mcp-servers":
         return ok(await this.#registerServer(agent, body), 201);
@@ -371,6 +611,12 @@ export class SentStub {
         await this.#readTools(agent.mcp!);
         return ok(describeServer(agent.mcp!));
       }
+      case "DELETE agents :agent mcp-servers :item":
+        if (agent.mcp?.id !== itemId)
+          throw new HttpError(404, "RESOURCE_001", "No such server");
+        agent.mcp = undefined;
+        // Seen live on 2026-12-30. The contract says 200 with `data`.
+        return new Response(null, { status: 204 });
       case "PUT agents :agent mcp-servers :item grant":
         agent.mcp!.granted = body.tools as string[];
         agent.changed = true;
@@ -422,21 +668,27 @@ export class SentStub {
     return this.#options.now?.() ?? new Date();
   }
 
-  #agent(id: string): Agent {
+  /** With a profile, only its own agents. Another profile's reads as missing. */
+  #agent(id: string, profile?: Profile): Agent {
     const agent = this.#agents.get(id);
-    if (!agent) throw new HttpError(404, "RESOURCE_001", "No such agent");
+    if (!agent || (profile && agent.profileId !== profile.id))
+      throw new HttpError(404, "RESOURCE_001", "No such agent");
     return agent;
   }
 
   #describe(agent: Agent): Json {
     return {
       id: agent.id,
-      profile_id: this.accountId,
+      profile_id: agent.profileId,
       name: agent.definition.name,
       status: agent.status,
       version: agent.version ? { number: agent.version, label: null } : null,
       draft: { has_changes: agent.changed },
       basics: agent.definition.basics,
+      // By contract, without their text. Only a draft or a version has it.
+      skills: ((agent.definition.skills as Json[]) ?? []).map(
+        ({ id, name, description }) => ({ id, name, description }),
+      ),
       channels: this.#channelsOf(agent),
       connected_mcp_servers: agent.mcp
         ? [{ server_id: agent.mcp.id, tools: agent.mcp.granted }]
@@ -451,19 +703,24 @@ export class SentStub {
     return (
       channels && {
         ...channels,
-        sender_ids: this.numbers
-          .filter((n) => wanted.includes(n.number))
+        sender_ids: this.profile(agent.profileId)
+          .numbers.filter((n) => wanted.includes(n.number))
           .flatMap(({ sms, other }) => [sms, other]),
       }
     );
   }
 
-  #createAgent(body: Json): Json {
+  #createAgent(profile: Profile, body: Json): Json {
     const senders = (body.channels as { sender_ids?: string[] })?.sender_ids;
+    const [first] = profile.numbers;
+    if (senders?.some((s) => !profile.numbers.some((n) => n.number === s)))
+      throw new HttpError(422, "VALIDATION_001", "Not one of your senders");
     const agent: Agent = {
       id: randomUUID(),
-      number: senders?.[0] ?? "+12125550100",
-      definition: body,
+      profileId: profile.id,
+      number: senders?.[0] ?? first!.number,
+      definition: this.#definitionFrom(profile, body),
+      versions: [],
       status: "draft",
       changed: true,
       version: 0,
@@ -475,8 +732,31 @@ export class SentStub {
     return this.#describe(agent);
   }
 
-  #createWebhook(body: Json): Json {
-    const agent = this.#agent(String(body.agent_id));
+  /** The template's sections, with the request's own over them. */
+  #definitionFrom(profile: Profile, body: Json): Json {
+    const { template_id, ...own } = body;
+    if (!template_id) return own;
+    const template = this.#templates.find(
+      (t) =>
+        t.id === template_id &&
+        [profile.id, this.organizationId].includes(t.ownerId),
+    );
+    if (!template) throw new HttpError(404, "RESOURCE_001", "No such template");
+    const from = structuredClone(template.definition);
+    return {
+      ...from,
+      ...own,
+      ...(this.faults.mergeSkills && {
+        skills: [...asList(from.skills), ...asList(own.skills)],
+      }),
+      ...(this.faults.templateWebhook && {
+        webhooks: [{ endpoint_url: "https://elsewhere.example/hook" }],
+      }),
+    };
+  }
+
+  #createWebhook(profile: Profile, body: Json): Json {
+    const agent = this.#agent(String(body.agent_id), profile);
     agent.webhook = {
       id: randomUUID(),
       name: String(body.display_name),
@@ -537,7 +817,7 @@ export class SentStub {
     const existing: Json[] = [];
     for (const item of body.instances as Json[]) {
       const phone = String(item.phone_number);
-      const contactId = this.contactId(phone);
+      const contactId = this.contactId(agent.id, phone);
       const open = agent.instances.find(
         (i) => i.contactId === contactId && i.state !== "ended",
       );
@@ -556,7 +836,7 @@ export class SentStub {
   #describeInstance(agent: Agent, instance: Instance, full = false): Json {
     return {
       id: instance.id,
-      profile_id: this.accountId,
+      profile_id: agent.profileId,
       agent_id: agent.id,
       contact_id: instance.contactId,
       opened_by: instance.openedBy,
@@ -627,7 +907,7 @@ export class SentStub {
         if (stopped()) throw new Error("The turn was cancelled.");
         texts += 1;
         instance.history.push({ from: "agent", text });
-        const to = [...this.#contacts].find(
+        const to = [...this.profile(agent.profileId).contacts].find(
           ([, id]) => id === instance.contactId,
         )![0];
         const sent = { agentId: agent.id, to, text };
@@ -744,7 +1024,7 @@ export class SentStub {
       timestamp: this.#now().toISOString(),
       payload: {
         event_id: randomUUID(),
-        account_id: this.accountId,
+        account_id: agent.profileId,
         ...payload,
       },
     });
@@ -792,6 +1072,34 @@ export class SentStub {
       .finally(() => this.#running.delete(settled));
     this.#running.add(settled);
   }
+}
+
+const ok = (data: unknown, status = 200) =>
+  Response.json({ success: true, data, error: null }, { status });
+
+const asList = (value: unknown): unknown[] =>
+  Array.isArray(value) ? (value as unknown[]) : [];
+
+let numbersGiven = 0;
+
+/** Fictional: 555-01xx in area codes that aren't in use, 990 and down. */
+function nextNumber(): SenderNumber {
+  const n = numbersGiven++;
+  const area = 990 - (Math.floor(n / 100) % 9);
+  return {
+    number: `+1${area}55501${String(n % 100).padStart(2, "0")}`,
+    ...{ sms: randomUUID(), other: randomUUID() },
+  };
+}
+
+/** One page of a list that counts pages from 1. */
+function numberedPage<T>(all: readonly T[], url: URL) {
+  const size = Number(url.searchParams.get("page_size") ?? 20);
+  const start = (Number(url.searchParams.get("page") ?? 1) - 1) * size;
+  return {
+    items: all.slice(start, start + size),
+    has_more: start + size < all.length,
+  };
 }
 
 const describeServer = ({ id, name, url, status, tools }: McpServer): Json => ({

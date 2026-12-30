@@ -84,10 +84,36 @@ it.each<[string, () => Promise<unknown>]>([
         path: "/v3/sender-profiles/p1",
       }),
   ],
+  [
+    "deleting a profile through the client",
+    () => sent.senderProfiles.delete("p1"),
+  ],
+  [
+    "deleting another profile than the one allowed",
+    () => sent.allowingDeletionOf("p2").senderProfiles.delete("p1"),
+  ],
+  [
+    "deleting anything under the one allowed",
+    () =>
+      new SentTransport({ ...options, deletableProfileId: "p1" }).request(
+        z.unknown(),
+        { method: "DELETE", path: "/v3/sender-profiles/p1/x" },
+      ),
+  ],
 ])("refuses %s, and sends nothing", async (_name, call) => {
   fetchMock.mockClear();
   await expect(call()).rejects.toThrow(ProtectedResourceError);
   expect(fetchMock).not.toHaveBeenCalled();
+});
+
+it("lets one named profile be deleted", async () => {
+  fetchMock.mockClear();
+  await sent.allowingDeletionOf("p1").senderProfiles.delete("p1");
+  expect(fetchMock).toHaveBeenCalledOnce();
+  // The first client still can't.
+  await expect(sent.senderProfiles.delete("p1")).rejects.toThrow(
+    ProtectedResourceError,
+  );
 });
 
 it("lets our own agent through", async () => {

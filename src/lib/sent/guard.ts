@@ -33,10 +33,16 @@ function defaultProtectedResources(): ProtectedResources {
   };
 }
 
-/** Why a request must not go out, or undefined if it may. */
+/**
+ * Why a request must not go out, or undefined if it may. `deletableProfileId` is the only Sender
+ * Profile that may be deleted. Leave it out and none may.
+ */
 export function protectedRefusal(
   request: GuardedRequest,
-  resources: ProtectedResources = defaultProtectedResources(),
+  {
+    deletableProfileId,
+    resources = defaultProtectedResources(),
+  }: { deletableProfileId?: string; resources?: ProtectedResources } = {},
 ): string | undefined {
   const { method, body } = request;
   const path = decodeURIComponent(request.path);
@@ -55,7 +61,12 @@ export function protectedRefusal(
   }
   if (method === "GET") return undefined;
 
-  if (path.startsWith("/v3/sender-profiles/") && method === "DELETE")
+  if (
+    path.startsWith("/v3/sender-profiles/") &&
+    method === "DELETE" &&
+    (!deletableProfileId ||
+      path !== `/v3/sender-profiles/${deletableProfileId}`)
+  )
     return "Deleting a Sender Profile releases its numbers.";
   const fields = (body ?? {}) as Record<string, unknown>;
   if ("default_for_app_calls" in fields)

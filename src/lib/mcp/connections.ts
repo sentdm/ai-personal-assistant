@@ -51,3 +51,17 @@ export function connectionById(
 ): Promise<McpConnection | undefined> {
   return findActive(db, eq(agents.id, connectionId));
 }
+
+/** The agent's Sender Profile, even if its owner's access has ended. */
+export async function accountOfAgent(
+  db: Database,
+  connectionId: string,
+): Promise<string | undefined> {
+  const [row] = await db.system((tx) =>
+    tx
+      .select({ accountId: agents.sentAccountId })
+      .from(agents)
+      .where(eq(agents.id, connectionId)),
+  );
+  return row?.accountId;
+}

@@ -1,15 +1,17 @@
 import { Suspense } from "react";
 import { eq } from "drizzle-orm";
+import { io } from "next/cache";
 import { headers } from "next/headers";
 import Link from "next/link";
 import { listPendingWebApprovals } from "@/lib/approvals/web";
 import { resolveWebAccount } from "@/lib/auth/session";
 import { listTenantIntegrations } from "@/lib/composio/integrations";
-import { phoneNumbers, provisions } from "@/lib/db/schema";
+import { provisions, senderProfiles } from "@/lib/db/schema";
 import { getApp } from "@/lib/server";
 import { AccountControls } from "./account-controls";
 
 async function AccountDetails() {
+  await io();
   const requestHeaders = await headers();
   let app;
   try {
@@ -44,9 +46,9 @@ async function AccountDetails() {
     const [info, pending, ints] = await Promise.all([
       app.db.system(async (tx) => {
         const [num] = await tx
-          .select({ phone: phoneNumbers.phone, status: phoneNumbers.status })
-          .from(phoneNumbers)
-          .where(eq(phoneNumbers.tenantId, tenantId))
+          .select({ phone: senderProfiles.phone })
+          .from(senderProfiles)
+          .where(eq(senderProfiles.tenantId, tenantId))
           .limit(1);
         const [prov] = await tx
           .select({ finishedAt: provisions.finishedAt })
@@ -58,7 +60,7 @@ async function AccountDetails() {
       listPendingWebApprovals(app, tenantId),
       listTenantIntegrations(app, tenantId),
     ]);
-    assignedNumber = info.num?.phone;
+    assignedNumber = info.num?.phone ?? undefined;
     ready = Boolean(info.prov?.finishedAt);
     pendingCount = pending.length;
     activeIntegrations = ints.filter((i) => i.status === "active").length;

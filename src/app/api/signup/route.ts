@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { SMS_CONSENT_VERSION } from "@/app/signup/sms-consent";
 import { resolveWebAccount } from "@/lib/auth/session";
 import { getEnv } from "@/lib/env";
 import { isAgentReady, signupForPilot } from "@/lib/provisioning/signup";
@@ -18,6 +19,7 @@ const bodySchema = z.strictObject({
   name: z.string().trim().min(1).max(100),
   timeZone: z.string().trim().min(1).max(80).default("America/New_York"),
   consentSms: z.literal(true),
+  consentVersion: z.literal(SMS_CONSENT_VERSION),
 });
 
 /** The signup page asks this until the agent is live. */
@@ -57,10 +59,8 @@ export function POST(request: Request): Promise<Response> {
       );
     }
 
-    const env = getEnv();
-    const accountId = env.SENT_PROFILE_ID;
-    const appUrl = env.APP_BASE_URL;
-    if (!accountId || !appUrl)
+    const appUrl = getEnv().APP_BASE_URL;
+    if (!app.agentTemplateId || !appUrl)
       return Response.json(
         { error: "not_configured" },
         { status: 503, headers: NO_STORE },
@@ -68,10 +68,10 @@ export function POST(request: Request): Promise<Response> {
 
     const result = await signupForPilot(app, {
       phone: parsed.phone,
+      consentVersion: parsed.consentVersion,
       name: parsed.name,
       timeZone: parsed.timeZone,
       authUserId: account.authUserId,
-      accountId,
       appUrl,
     });
     if (result.status === "provisioning") drainAfter(app);

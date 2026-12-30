@@ -1,0 +1,1 @@
+ALTER TABLE "waitlist" ADD COLUMN "consent_version" text;

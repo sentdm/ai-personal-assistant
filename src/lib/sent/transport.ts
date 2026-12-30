@@ -40,6 +40,8 @@ export interface SentTransportOptions {
   apiKey: string;
   baseUrl: string;
   profileId?: string;
+  /** The one Sender Profile this may delete. See guard.ts. */
+  deletableProfileId?: string;
   timeoutMs?: number;
   fetch?: typeof fetch;
   protectedResources?: ProtectedResources;
@@ -99,6 +101,14 @@ export class SentTransport {
     });
   }
 
+  withDeletable(profileId: string): SentTransport {
+    return new SentTransport({
+      ...this.#options,
+      apiKey: this.#apiKey,
+      deletableProfileId: profileId,
+    });
+  }
+
   /** Send a request and check `data` against a schema. */
   async request<T>(schema: z.ZodType<T>, request: SentRequest): Promise<T> {
     const body = await this.#send(request);
@@ -143,12 +153,11 @@ export class SentTransport {
       if (value !== undefined) url.searchParams.set(key, String(value));
     }
     const reason = protectedRefusal(
+      { method, path: url.pathname + url.search, body: request.body },
       {
-        method,
-        path: url.pathname + url.search,
-        body: request.body,
+        deletableProfileId: this.#options.deletableProfileId,
+        resources: this.#options.protectedResources,
       },
-      this.#options.protectedResources,
     );
     if (reason)
       throw new ProtectedResourceError(`Refused ${method}. ${reason}`);

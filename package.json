@@ -29,10 +29,13 @@
     "phase0:voice": "tsx --env-file=.env.local --conditions=react-server scripts/phase0/test-voice.ts",
     "phase0:cleanup": "tsx --env-file=.env.local --conditions=react-server scripts/phase0/cleanup.ts",
     "google:connect": "tsx --env-file=.env.local --conditions=react-server scripts/phase2/google-connect.ts",
-    "live:provision": "tsx --env-file=.env.local --conditions=react-server scripts/phase2/provision.ts",
     "live:server": "LIVE_RESULTS_DIR=scripts/phase2/results tsx --env-file=.env.local --conditions=react-server scripts/phase0/server.ts",
     "live:tests": "LIVE_RESULTS_DIR=scripts/phase2/results tsx --env-file=.env.local --conditions=react-server scripts/phase2/live-tests.ts",
-    "live:cleanup": "LIVE_RESULTS_DIR=scripts/phase2/results tsx --env-file=.env.local --conditions=react-server scripts/phase0/cleanup.ts"
+    "live:cleanup": "LIVE_RESULTS_DIR=scripts/phase2/results tsx --env-file=.env.local --conditions=react-server scripts/phase0/cleanup.ts",
+    "profiles:check": "tsx --env-file=.env.local --conditions=react-server scripts/phase4/check.ts",
+    "profiles:save-template": "tsx --env-file=.env.local --conditions=react-server scripts/phase4/save-template.ts",
+    "profiles:fill": "tsx --env-file=.env.local --conditions=react-server scripts/phase4/fill.ts",
+    "profiles:delete": "tsx --env-file=.env.local --conditions=react-server scripts/phase4/delete-expired.ts"
   },
   "dependencies": {
     "better-auth": "^1.7.32",

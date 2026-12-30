@@ -46,7 +46,7 @@ async function deliver(
     event: "message.received",
     timestamp: new Date().toISOString(),
     payload: {
-      account_id: world.stub.accountId,
+      account_id: person.accountId,
       sent_agent_id: person.sentAgentId,
       sent_instance_id: "i1",
       inbound_number: newPhone(),

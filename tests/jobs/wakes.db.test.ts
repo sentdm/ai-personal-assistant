@@ -122,7 +122,7 @@ it("sends nothing after access ends, and gives up on an ended conversation", asy
   await world.settle();
 
   const [instance] = world.stub.instances(other.sentAgentId);
-  await world.app.sent.instances.end(other.sentAgentId, instance!.id);
+  await other.sent.instances.end(other.sentAgentId, instance!.id);
   await wake(other);
   expect(await wakeRow(other)).toMatchObject({
     status: "failed",
@@ -182,7 +182,7 @@ it("ends a wake when access ends, so it can't hold up later ones", async () => {
 
 it("wakes the agent once when Sent's answer is lost", async () => {
   const person = await maya();
-  const { instances } = world.app.sent;
+  const { instances } = person.sent;
   const update = instances.update.bind(instances);
   const spy = vi.spyOn(instances, "update").mockImplementationOnce((async (
     ...args: Parameters<typeof update>
@@ -214,7 +214,7 @@ it("finds the turn at the end of a long event log, without rereading it all", as
       occurred_at: "2026-12-01T00:00:00Z",
       payload: { wake: "message_received", decision: "to_message" },
     });
-  const spy = vi.spyOn(world.app.sent.instances, "listEvents");
+  const spy = vi.spyOn(person.sent.instances, "listEvents");
   await wake(person);
   await checkTime();
   world.pass(1);

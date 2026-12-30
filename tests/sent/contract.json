@@ -1,6 +1,6 @@
 {
   "source": "https://docs.sent.dm/api/openapi/v3",
-  "readOn": "2026-12-26",
+  "readOn": "2026-12-30",
   "sha256": "df3feac62073126f3e809b0557b7fd9f49f62ea5bc5973295ddb49409a596b3a",
   "operations": [
     {
@@ -325,6 +325,62 @@
         "text",
         "to"
       ]
+    },
+    {
+      "operation": "DELETE /v3/sender-profiles/{id}",
+      "idempotencyKey": false,
+      "profileHeader": false,
+      "data": "none",
+      "bodyFields": ["sandbox"]
+    },
+    {
+      "operation": "GET /v3/agents/templates",
+      "idempotencyKey": false,
+      "profileHeader": true,
+      "data": "typed",
+      "bodyFields": []
+    },
+    {
+      "operation": "POST /v3/agents/templates",
+      "idempotencyKey": true,
+      "profileHeader": true,
+      "data": "typed",
+      "bodyFields": ["agent_id", "description", "name"]
+    },
+    {
+      "operation": "GET /v3/agents/{id}/draft",
+      "idempotencyKey": false,
+      "profileHeader": true,
+      "data": "untyped",
+      "bodyFields": []
+    },
+    {
+      "operation": "GET /v3/agents/{id}/versions/{number}",
+      "idempotencyKey": false,
+      "profileHeader": true,
+      "data": "untyped",
+      "bodyFields": []
+    },
+    {
+      "operation": "GET /v3/channels/sms/US/TEN_DLC/campaigns",
+      "idempotencyKey": false,
+      "profileHeader": true,
+      "data": "untyped",
+      "bodyFields": []
+    },
+    {
+      "operation": "GET /v3/channels/{channel}/{country}/{type}/numbers",
+      "idempotencyKey": false,
+      "profileHeader": true,
+      "data": "typed",
+      "bodyFields": []
+    },
+    {
+      "operation": "GET /v3/channels/{channel}/{country}/compliance",
+      "idempotencyKey": false,
+      "profileHeader": true,
+      "data": "typed",
+      "bodyFields": []
     }
   ]
 }

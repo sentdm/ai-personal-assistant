@@ -1,11 +1,9 @@
 /** Shared by the phase 2 commands. */
 import type { App } from "@/lib/app";
 import { getApp } from "@/lib/server";
+import { reasonFor } from "../errors";
 
-/** Names the one live user. Running a command again carries on with them. */
-export const KEY = "live-1";
-
-/** Runs a command against the real app. Errors here never hold a credential. */
+/** Runs a command against the real app. */
 export async function withLiveApp(
   work: (app: App) => Promise<void>,
 ): Promise<void> {
@@ -14,7 +12,7 @@ export async function withLiveApp(
     app = getApp();
     await work(app);
   } catch (error) {
-    console.error(error instanceof Error ? error.message : "It failed.");
+    console.error(reasonFor(error));
     process.exitCode = 1;
   } finally {
     await app?.db.close();

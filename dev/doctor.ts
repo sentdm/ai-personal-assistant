@@ -99,7 +99,26 @@ function checkEnv(): Env | undefined {
       record(
         "WARN",
         "SENT_DM_API_KEY",
-        "Unset. Offline `npm run demo` works without it; for API calls create a key at https://app.sent.dm.",
+        "Unset. Only `--check-sent` and the live test scripts need it (a test Sender Profile's key from https://app.sent.dm).",
+      );
+    }
+
+    if (env.SENT_AGENT_TEMPLATE_ID) {
+      record("PASS", "SENT_AGENT_TEMPLATE_ID", "Set.");
+    } else {
+      record(
+        "WARN",
+        "SENT_AGENT_TEMPLATE_ID",
+        "Unset. Signup answers 503 on a live app until it is set (see scripts/phase4/README.md).",
+      );
+    }
+
+    // It can delete every Sender Profile, so only an operator's own machine may hold it.
+    if (env.SENT_ORG_API_KEY) {
+      record(
+        process.env.VERCEL ? "FAIL" : "WARN",
+        "SENT_ORG_API_KEY",
+        "Set. The pool scripts need it on your own machine. Never set it on the server.",
       );
     }
 

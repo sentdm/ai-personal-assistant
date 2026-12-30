@@ -1,0 +1,66 @@
+# The pool of Sender Profiles
+
+Why it works this way is in [Why each user gets their own Sender Profile](../../docs/one-profile-per-user.md).
+
+**These commands are live.** Each profile buys a phone number, which costs money while it waits. A deleted profile and its number can't be brought back. Get the account owner's go-ahead first.
+
+Run them on your own machine. They use the organization's `admin` key, which can delete every Sender Profile, so never put it on the server.
+
+## Settings
+
+In `.env.local`:
+
+- `SENT_ORG_API_KEY`, `SENT_CAMPAIGN_ID` and `SENT_AGENT_TEMPLATE_ID`.
+- `SENT_LIVE_CALLS_ENABLED=true`. Set it back to `false` afterwards.
+- `CREDENTIAL_ENCRYPTION_KEY` and `CREDENTIAL_ENCRYPTION_KEY_ID`, the same as on the server. With another encryption key the server can't read the profiles' keys, and Sent shows each key only once. Keep a copy somewhere safe: if this key is lost, so is every profile.
+- `DATABASE_URL`, for the server's database but with the login `instinct_pool`. These commands need one table, so that login can reach only that one. Create it once, as the database's owner:
+
+  ```sql
+  CREATE ROLE instinct_pool LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS PASSWORD '...';
+  GRANT USAGE ON SCHEMA public TO instinct_pool;
+  GRANT SELECT, INSERT, UPDATE, DELETE ON sender_profiles TO instinct_pool;
+  ```
+
+The server needs `SENT_AGENT_TEMPLATE_ID` too. Until it is set, signup answers 503.
+
+## Check
+
+```bash
+npm run profiles:check
+```
+
+It only reads, and works before the database is migrated. It fails if the organization doesn't have exactly one `ACTIVE` campaign, the one in `SENT_CAMPAIGN_ID`, or if other profiles can't use the template. It also shows Sent's fees and how many profiles still fit.
+
+If there is no template yet, save one with the organization's key. One saved by a profile can't be shared.
+
+```bash
+npm run profiles:save-template -- --agent <agent ID> --name "Personal Assistant" --live
+```
+
+## Fill
+
+```bash
+npm run profiles:fill -- --count 1 --live
+```
+
+Run one at a time. It waits up to 10 minutes for numbers (`--wait` changes that), and signup can use each profile once its number is `ACTIVE` and its own key works. If it stops, run the same command again: unfinished profiles count toward `--count`, so it doesn't buy more. `--count 0` only finishes what is under way.
+
+If the answer to a create is lost, run it again within 23 hours. After that the key can't be recovered, and `profiles:delete` removes that profile.
+
+## Delete
+
+```bash
+npm run profiles:delete
+npm run profiles:delete -- --live
+```
+
+Without `--live` it only lists them. It takes profiles whose tenant left more than a day ago, and those whose key was lost. It leaves one alone if the name isn't ours or if it has a number we don't know or one listed in `SENT_PROTECTED_NUMBERS`. Nothing runs this for you. The app sends a `profile_deletion_due` alert every day until it is done.
+
+Sent doesn't say whether a deleted profile's number came off the campaign, so `profiles:check` shows the best and the worst case.
+
+## Moving off the shared profile
+
+1. Delete every account while the old version is deployed, because the new version can't reach those agents. No number is removed.
+2. Run `npm run db:migrate`. It refuses while a tenant is still on the shared profile.
+3. Deploy. Remove `SENT_DM_API_KEY`, `SENT_PROFILE_ID`, `SENT_ORG_API_KEY` and `LIVE_SENDER_NUMBER` from the server's settings.
+4. Fill one profile, sign up with it and test it before filling more.

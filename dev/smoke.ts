@@ -123,7 +123,7 @@ async function main(): Promise<void> {
         .instances(people.maya.sentAgentId)
         .some(
           (i) =>
-            i.contactId === stub.contactId(stranger.phone) &&
+            i.contactId === stub.contactId(stranger.agentId, stranger.phone) &&
             i.state === "ended",
         ),
     );

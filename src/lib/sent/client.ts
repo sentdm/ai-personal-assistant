@@ -3,8 +3,12 @@ import { z } from "zod";
 import { getEnv, isLoopback, requireEnv, EnvError } from "@/lib/env";
 import {
   addedVoiceNumberSchema,
+  agentConfigSchema,
   agentListSchema,
   agentSchema,
+  agentTemplateSchema,
+  agentTemplatesSchema,
+  campaignsSchema,
   channelsSchema,
   createdInstancesSchema,
   createdSenderProfileSchema,
@@ -14,6 +18,8 @@ import {
   instanceEventsSchema,
   instanceListSchema,
   instanceSchema,
+  marketNumbersSchema,
+  marketRulesSchema,
   mcpServerSchema,
   prerequisitesSchema,
   readinessSchema,
@@ -35,6 +41,7 @@ import type {
   AgentDefinition,
   AnswerDecisionRequest,
   CreateAgentRequest,
+  CreateAgentTemplateRequest,
   CreateInstancesRequest,
   CreateSenderProfileRequest,
   CreateWebhookRequest,
@@ -51,6 +58,7 @@ import type {
 } from "./types";
 
 const MAX_CONTEXT_BYTES = 16 * 1024;
+const TEN_DLC = "/v3/channels/sms/US/TEN_DLC";
 
 /**
  * The contract gives no fields for these responses, so callers get `unknown` and must check
@@ -86,6 +94,14 @@ export class SentClient {
     return new SentClient(this.#transport.withProfile(profileId));
   }
 
+  /**
+   * For the script that retires profiles: a client that may delete this one. Every other client
+   * refuses, because deleting a profile gives up its number.
+   */
+  allowingDeletionOf(profileId: string): SentClient {
+    return new SentClient(this.#organization().withDeletable(profileId));
+  }
+
   /** Needs an organization key. Sent answers 400 here if x-profile-id is present. */
   readonly senderProfiles = {
     /** Newest first. */
@@ -111,6 +127,68 @@ export class SentClient {
         method: "GET",
         path: `/v3/sender-profiles/${pathId(profileId)}`,
       }),
+
+    /**
+     * Works only on `allowingDeletionOf(profileId)`. Always live: older hosts ignore `sandbox`
+     * here and delete for real, so it isn't offered. Sent answers 204 even if it failed to
+     * release the number.
+     */
+    delete: (profileId: string, options?: RequestOptions) =>
+      this.#organization().requestNoContent({
+        ...options,
+        method: "DELETE",
+        path: `/v3/sender-profiles/${pathId(profileId)}`,
+      }),
+  };
+
+  /** Saved agent definitions, not message templates. */
+  readonly agentTemplates = {
+    /** The caller's own, and for a Sender Profile its organization's too. Newest first. */
+    list: (options?: RequestOptions) =>
+      this.#transport.request(agentTemplatesSchema, {
+        ...options,
+        method: "GET",
+        path: "/v3/agents/templates",
+      }),
+
+    /** With an organization key, every Sender Profile can use the result. */
+    create: (body: CreateAgentTemplateRequest, options: WriteOptions) =>
+      this.#transport.request(agentTemplateSchema, {
+        ...options,
+        method: "POST",
+        path: "/v3/agents/templates",
+        body,
+      }),
+  };
+
+  /** The US 10DLC market, as the calling account holds it. */
+  readonly tenDlc = {
+    /** Oldest first. Sent answers 404 to an account with no US 10DLC. */
+    listCampaigns: (options?: RequestOptions) =>
+      this.#transport.request(campaignsSchema, {
+        ...options,
+        method: "GET",
+        path: `${TEN_DLC}/campaigns`,
+      }),
+
+    listNumbers: (
+      query: { campaign_id?: string } = {},
+      options?: RequestOptions,
+    ) =>
+      this.#transport.request(marketNumbersSchema, {
+        ...options,
+        method: "GET",
+        path: `${TEN_DLC}/numbers`,
+        query: { ...query },
+      }),
+
+    /** Fees for every sender type in the US. */
+    getRules: (options?: RequestOptions) =>
+      this.#transport.request(marketRulesSchema, {
+        ...options,
+        method: "GET",
+        path: "/v3/channels/sms/US/compliance",
+      }),
   };
 
   readonly agents = {
@@ -130,7 +208,7 @@ export class SentClient {
         path: "/v3/agents/prerequisites",
       }),
 
-    /** Creates a draft from explicit JSON. */
+    /** Creates a draft from explicit JSON, or from a template with that JSON over it. */
     create: (body: CreateAgentRequest, options: WriteOptions) =>
       this.#transport.request(agentSchema, {
         ...options,
@@ -139,11 +217,28 @@ export class SentClient {
         body,
       }),
 
+    /** Skills come without their text here. */
     get: (agentId: string, options?: RequestOptions) =>
       this.#transport.request(agentSchema, {
         ...options,
         method: "GET",
         path: agentPath(agentId),
+      }),
+
+    /** The draft with the whole text of its skills. */
+    getDraft: (agentId: string, options?: RequestOptions) =>
+      this.#transport.request(agentConfigSchema, {
+        ...options,
+        method: "GET",
+        path: agentPath(agentId, "/draft"),
+      }),
+
+    /** One deployed version with the whole text of its skills. Use this one for backups. */
+    getVersion: (agentId: string, version: number, options?: RequestOptions) =>
+      this.#transport.request(agentConfigSchema, {
+        ...options,
+        method: "GET",
+        path: agentPath(agentId, `/versions/${pathId(String(version))}`),
       }),
 
     /** Lists replace their previous contents. The response shape is untyped. */
@@ -266,9 +361,12 @@ export class SentClient {
         body,
       }),
 
-    /** Disconnects at once and destroys the stored credential. The response is untyped. */
+    /**
+     * Disconnects at once and destroys the stored credential. The contract promises `data`, but
+     * the real answer leaves it out, so this doesn't look for any.
+     */
     delete: (agentId: string, serverId: string, options?: RequestOptions) =>
-      this.#transport.request(untyped, {
+      this.#transport.requestNoContent({
         ...options,
         method: "DELETE",
         path: agentPath(agentId, `/mcp-servers/${pathId(serverId)}`),
@@ -494,7 +592,7 @@ function allowedBaseUrl(): string {
 
 type ClientOptions = Pick<SentTransportOptions, "fetch" | "timeoutMs">;
 
-/** The provisioner's client. Runtime code should use a profile's own key instead. */
+/** For the operator's scripts. The server uses each profile's own key and never holds this one. */
 export function createOrganizationClient(
   options: ClientOptions = {},
 ): SentClient {
@@ -505,10 +603,21 @@ export function createOrganizationClient(
   });
 }
 
-/** A client that can reach only one profile. `apiKey` comes from the vault. */
+/**
+ * Makes clients that can each reach only one profile. Throws here, and not at the first call, if
+ * live calls are off.
+ */
+export function profileClientFactory(
+  options: ClientOptions = {},
+): (apiKey: string) => SentClient {
+  const baseUrl = allowedBaseUrl();
+  return (apiKey) => new SentClient({ ...options, baseUrl, apiKey });
+}
+
+/** A client that can reach only one profile. */
 export function createProfileClient(
   apiKey: string,
   options: ClientOptions = {},
 ): SentClient {
-  return new SentClient({ ...options, baseUrl: allowedBaseUrl(), apiKey });
+  return profileClientFactory(options)(apiKey);
 }

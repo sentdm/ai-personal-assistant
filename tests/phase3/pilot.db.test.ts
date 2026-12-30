@@ -13,17 +13,16 @@ import {
   fakeEmails,
   jobs,
   memories,
-  phoneNumbers,
+  senderProfiles,
   tenants,
   users,
   waitlist,
 } from "@/lib/db/schema";
 import { connectionById, connectionByToken } from "@/lib/mcp/connections";
-import {
-  COOLING_OFF_MS,
-  seedPoolNumbers,
-} from "@/lib/provisioning/number-pool";
+import { loadAgentDefinition } from "@/lib/provisioning/agent-definition";
+import { COOLING_OFF_MS } from "@/lib/provisioning/profile-pool";
 import { isAgentReady, signupForPilot } from "@/lib/provisioning/signup";
+import type { OpsAlert } from "@/lib/ops/alerts";
 import { teardownTenant } from "@/lib/provisioning/teardown";
 import { newPhone, setUpWorld } from "../support/world";
 
@@ -32,98 +31,45 @@ const APP_URL = "https://app.test";
 
 beforeEach(async () => {
   await world.app.db.system(async (tx) => {
-    await tx.delete(phoneNumbers);
+    await tx.delete(senderProfiles);
     await tx.delete(waitlist);
   });
 });
 
-describe("phase 3 pilot: number pool and signup", () => {
-  it("prevents two concurrent signups from taking the last free number", async () => {
-    const accountId = world.stub.accountId;
-    const protectedNumber = "+14155550198";
-    const onlyFree = newPhone();
-    await seedPoolNumbers(
-      world.app.db,
-      accountId,
-      [
-        { phone: protectedNumber }, // automatically marked protected via configured list
-        { phone: onlyFree },
-      ],
-      [protectedNumber],
+const profileRows = () =>
+  world.app.db.system((tx) => tx.select().from(senderProfiles));
+
+const signUp = (name: string) =>
+  signupForPilot(world.app, { phone: newPhone(), name, appUrl: APP_URL });
+
+describe("phase 3 pilot: profile pool and signup", () => {
+  it("prevents concurrent signups from sharing a profile", async () => {
+    const ready = [await world.addProfile(), await world.addProfile()];
+    const results = await Promise.all(
+      ["Alice", "Bob", "Cara", "Dana"].map(signUp),
     );
-
-    const [first, second] = await Promise.all([
-      signupForPilot(world.app, {
-        phone: newPhone(),
-        name: "Alice",
-        accountId,
-        appUrl: APP_URL,
-        cap: 2,
-      }),
-      signupForPilot(world.app, {
-        phone: newPhone(),
-        name: "Bob",
-        accountId,
-        appUrl: APP_URL,
-        cap: 2,
-      }),
-    ]);
-
-    const results = [first, second];
     const winners = results.filter((r) => r.status === "provisioning");
-    const waitlisted = results.filter((r) => r.status === "waitlisted");
-    expect(winners).toHaveLength(1);
-    expect(waitlisted).toHaveLength(1);
-    expect(winners[0]!.senderNumber).toBe(onlyFree);
-
-    // Protected number was never assigned.
-    const [prot] = await world.app.db.system((tx) =>
-      tx
-        .select()
-        .from(phoneNumbers)
-        .where(eq(phoneNumbers.phone, protectedNumber)),
+    expect(winners.map((w) => w.senderNumber).sort()).toEqual(
+      ready.map((p) => p.phone).sort(),
     );
-    expect(prot?.status).toBe("protected");
+    expect(results.filter((r) => r.status === "waitlisted")).toHaveLength(2);
+    const tenantOf = new Map(winners.map((w) => [w.senderNumber, w.tenantId]));
+    for (const row of await profileRows())
+      expect(row).toMatchObject({
+        status: "reserved",
+        tenantId: tenantOf.get(row.phone!),
+      });
 
-    // Waitlisted user is saved in Postgres.
     const queued = await world.app.db.system((tx) =>
       tx.select().from(waitlist),
     );
-    expect(queued).toHaveLength(1);
-  });
-
-  it("enforces the campaign cap including protected numbers", async () => {
-    const accountId = world.stub.accountId;
-    await seedPoolNumbers(world.app.db, accountId, [
-      { phone: newPhone(), protected: true },
-      { phone: newPhone(), protected: true },
-      { phone: newPhone() }, // available in pool, but cap is already reached
-    ]);
-
-    const result = await signupForPilot(world.app, {
-      phone: newPhone(),
-      name: "Cara",
-      accountId,
-      appUrl: APP_URL,
-      cap: 2,
-    });
-    expect(result).toEqual({ status: "waitlisted" });
+    expect(queued).toHaveLength(2);
   });
 
   it("provisions one live agent with a $10 cap via the background job", async () => {
-    const accountId = world.stub.accountId;
-    const sender = world.stub.numbers[0]!.number;
-    await seedPoolNumbers(world.app.db, accountId, [{ phone: sender }]);
-
-    const signup = await signupForPilot(world.app, {
-      phone: newPhone(),
-      name: "Dana",
-      accountId,
-      appUrl: APP_URL,
-    });
-    expect(signup.status).toBe("provisioning");
-    if (signup.status !== "provisioning") return;
-
+    const { sentProfileId, phone } = await world.addProfile();
+    const signup = await signUp("Dana");
+    if (signup.status !== "provisioning") throw new Error("No profile.");
     await world.settle();
 
     const jobRows = await world.app.db.system((tx) =>
@@ -138,22 +84,44 @@ describe("phase 3 pilot: number pool and signup", () => {
     const [agentRow] = await world.app.db.system((tx) =>
       tx.select().from(agents).where(eq(agents.tenantId, signup.tenantId)),
     );
-    expect(agentRow?.status).toBe("active");
-    const guardrails = await world.app.sent.agents.getGuardrails(
-      agentRow!.sentAgentId,
-    );
-    expect(guardrails.overall_spend_cap_usd).toBe(10);
+    expect(agentRow).toMatchObject({
+      status: "active",
+      sentAccountId: sentProfileId,
+    });
+    const agent = world.stub.agents.find(
+      (a) => a.id === agentRow!.sentAgentId,
+    )!;
+    expect(agent).toMatchObject({
+      ...{ profileId: sentProfileId, number: phone },
+      ...{ status: "live", capUsd: 10 },
+    });
+    // It started from the template, and kept none of the template's own instructions.
+    const { basics, skills } = loadAgentDefinition(world.app.tools);
+    expect(agent.definition).toMatchObject({ basics, skills });
 
-    const [num] = await world.app.db.system((tx) =>
-      tx.select().from(phoneNumbers).where(eq(phoneNumbers.phone, sender)),
-    );
-    expect(num?.status).toBe("assigned");
+    expect(await profileRows()).toMatchObject([{ status: "assigned" }]);
+  });
+
+  it("stays reserved and finishes later when setup is cut off", async () => {
+    await world.addProfile();
+    const signup = await signUp("Dana");
+    if (signup.status !== "provisioning") throw new Error("No profile.");
+    world.stub.faults.ignoreCap = true;
+    await world.settle();
+    expect(await profileRows()).toMatchObject([
+      { status: "reserved", tenantId: signup.tenantId },
+    ]);
+    expect(await isAgentReady(world.app, [signup.tenantId])).toBe(false);
+    world.stub.faults.ignoreCap = false;
+    world.pass(60 * 60_000);
+    await world.settle();
+    expect(await isAgentReady(world.app, [signup.tenantId])).toBe(true);
+    expect(await profileRows()).toMatchObject([{ status: "assigned" }]);
   });
 
   it("gives someone who deleted their account a new, working agent", async () => {
-    const accountId = world.stub.accountId;
-    const [one, two] = world.stub.numbers.map((n) => ({ phone: n.number }));
-    await seedPoolNumbers(world.app.db, accountId, [one!, two!]);
+    await world.addProfile();
+    await world.addProfile();
     const authUserId = randomUUID();
     await world.app.db.system((tx) =>
       tx.insert(authUser).values({
@@ -163,12 +131,12 @@ describe("phase 3 pilot: number pool and signup", () => {
       }),
     );
     const dana = {
-      ...{ phone: newPhone(), name: "Dana", authUserId },
-      ...{ accountId, appUrl: APP_URL },
+      ...{ phone: newPhone(), name: "Dana" },
+      ...{ authUserId, appUrl: APP_URL },
     };
 
     const first = await signupForPilot(world.app, dana);
-    if (first.status !== "provisioning") throw new Error("No number.");
+    if (first.status !== "provisioning") throw new Error("No profile.");
     expect(first.ready).toBe(false);
     await world.settle();
     expect(await isAgentReady(world.app, [first.tenantId])).toBe(true);
@@ -176,10 +144,12 @@ describe("phase 3 pilot: number pool and signup", () => {
     expect(await isAgentReady(world.app, [first.tenantId])).toBe(false);
 
     const second = await signupForPilot(world.app, dana);
-    if (second.status !== "provisioning") throw new Error("No number.");
+    if (second.status !== "provisioning") throw new Error("No profile.");
     expect(second.tenantId).not.toBe(first.tenantId);
     expect(second.userId).toBe(first.userId);
     expect(second.ready).toBe(false);
+    // A new number too. The old one still belongs to the profile that is cooling off.
+    expect(second.senderNumber).not.toBe(first.senderNumber);
     await world.settle();
     expect(await isAgentReady(world.app, [second.tenantId])).toBe(true);
 
@@ -212,9 +182,8 @@ describe("phase 3 pilot: number pool and signup", () => {
   });
 
   it("lets a login that deleted its account sign up with another phone", async () => {
-    const accountId = world.stub.accountId;
-    const [one, two] = world.stub.numbers.map((n) => ({ phone: n.number }));
-    await seedPoolNumbers(world.app.db, accountId, [one!, two!]);
+    await world.addProfile();
+    await world.addProfile();
     const authUserId = randomUUID();
     await world.app.db.system((tx) =>
       tx.insert(authUser).values({
@@ -223,13 +192,13 @@ describe("phase 3 pilot: number pool and signup", () => {
         email: `${authUserId}@example.com`,
       }),
     );
-    const eli = { name: "Eli", authUserId, accountId, appUrl: APP_URL };
+    const eli = { name: "Eli", authUserId, appUrl: APP_URL };
 
     const first = await signupForPilot(world.app, {
       ...eli,
       phone: newPhone(),
     });
-    if (first.status !== "provisioning") throw new Error("No number.");
+    if (first.status !== "provisioning") throw new Error("No profile.");
     await world.settle();
     await teardownTenant(world.app, { tenantId: first.tenantId });
 
@@ -237,7 +206,7 @@ describe("phase 3 pilot: number pool and signup", () => {
       ...eli,
       phone: newPhone(),
     });
-    if (second.status !== "provisioning") throw new Error("No number.");
+    if (second.status !== "provisioning") throw new Error("No profile.");
     expect(second.userId).not.toBe(first.userId);
     await world.settle();
     expect(await isAgentReady(world.app, [second.tenantId])).toBe(true);
@@ -245,18 +214,10 @@ describe("phase 3 pilot: number pool and signup", () => {
 });
 
 describe("phase 3 pilot: teardown and D6 web approvals", () => {
-  it("tears down a user completely, cools their number, and leaves other tenants working", async () => {
-    const accountId = world.stub.accountId;
+  it("tears down a user completely, cools their profile, and leaves other tenants working", async () => {
     const maya = await world.addPerson({ name: "Maya" });
     const sam = await world.addPerson({ name: "Sam" });
-    const sender = newPhone();
-    await seedPoolNumbers(world.app.db, accountId, [{ phone: sender }]);
-    await world.app.db.system((tx) =>
-      tx
-        .update(phoneNumbers)
-        .set({ status: "assigned", tenantId: maya.tenantId })
-        .where(eq(phoneNumbers.phone, sender)),
-    );
+    const { number: sender } = world.stub.profile(maya.accountId).numbers[0]!;
 
     const session = await createSession(world.app.db, maya.userId, world.now);
     await saveCredential(world.app, maya.tenantId, {
@@ -271,7 +232,8 @@ describe("phase 3 pilot: teardown and D6 web approvals", () => {
 
     const torn = await teardownTenant(world.app, { tenantId: maya.tenantId });
     expect(torn.deletedAgentId).toBe(maya.sentAgentId);
-    expect(torn.releasedNumber).toBe(sender);
+    expect(torn.coolingNumber).toBe(sender);
+    expect(world.stub.agents.map((a) => a.id)).not.toContain(maya.sentAgentId);
 
     // Zero working credentials remain for Maya.
     expect(await connectionByToken(world.app.db)(maya.token)).toBeUndefined();
@@ -286,29 +248,66 @@ describe("phase 3 pilot: teardown and D6 web approvals", () => {
     );
     expect(mayaMemories).toHaveLength(0);
 
-    // Number is cooling and cannot be reserved immediately, then unlocks after COOLING_OFF_MS.
-    const tooEarly = await signupForPilot(world.app, {
-      phone: newPhone(),
-      name: "Early",
-      accountId,
-      appUrl: APP_URL,
-    });
-    expect(tooEarly.status).toBe("waitlisted");
-
+    // Her profile is never handed out again, not even after it has cooled off.
+    expect((await signUp("Early")).status).toBe("waitlisted");
     world.pass(COOLING_OFF_MS + 1_000);
-    const afterCooldown = await signupForPilot(world.app, {
-      phone: newPhone(),
-      name: "Later",
-      accountId,
-      appUrl: APP_URL,
-    });
-    expect(afterCooldown.status).toBe("provisioning");
-    if (afterCooldown.status === "provisioning")
-      expect(afterCooldown.senderNumber).toBe(sender);
+    expect((await signUp("Later")).status).toBe("waitlisted");
 
     // Sam is completely unaffected.
     const samMem = await sam.call("memory_search", {});
     expect(samMem.text).toContain("Sam private note");
+  });
+
+  it("reminds an operator every day until the profile is deleted", async () => {
+    const maya = await world.addPerson({ name: "Maya" });
+    const profileRowId = (await profileRows())[0]!.id;
+    const alerts: OpsAlert[] = [];
+    world.app.onAlert = (alert) => {
+      if (alert.tenantId === maya.tenantId) alerts.push(alert);
+    };
+    const due = (daysOverdue: number) => ({
+      kind: "profile_deletion_due",
+      ...{ tenantId: maya.tenantId, profileRowId, daysOverdue },
+    });
+    try {
+      await teardownTenant(world.app, { tenantId: maya.tenantId });
+      // Doing it twice must neither lose the reminder nor add one.
+      await teardownTenant(world.app, { tenantId: maya.tenantId });
+      await world.settle();
+      expect(alerts).toEqual([]);
+      world.pass(COOLING_OFF_MS);
+      await world.settle();
+      expect(alerts).toEqual([due(0)]);
+      world.pass(COOLING_OFF_MS);
+      await world.settle();
+      expect(alerts).toEqual([due(0), due(1)]);
+
+      await world.app.db.system((tx) =>
+        tx
+          .update(senderProfiles)
+          .set({ status: "deleted", phone: null, apiKey: null }),
+      );
+      world.pass(3 * COOLING_OFF_MS);
+      await world.settle();
+      expect(alerts).toHaveLength(2);
+    } finally {
+      delete world.app.onAlert;
+    }
+  });
+
+  it("removes a half-made agent when setup never finished", async () => {
+    await world.addProfile();
+    const signup = await signUp("Dana");
+    if (signup.status !== "provisioning") throw new Error("No profile.");
+    world.stub.faults.ignoreCap = true;
+    await world.settle();
+    const [profile] = await profileRows();
+    const left = () =>
+      world.stub.agents.filter((a) => a.profileId === profile!.sentProfileId);
+    expect(left()).toHaveLength(1);
+    await teardownTenant(world.app, { tenantId: signup.tenantId });
+    expect(left()).toHaveLength(0);
+    expect(await profileRows()).toMatchObject([{ status: "cooling" }]);
   });
 
   it("approves a saved action via the D6 web path once, blocking cross-tenant and duplicate approvals", async () => {

@@ -3,6 +3,7 @@ import { sql } from "drizzle-orm";
 import {
   bigint,
   boolean,
+  check,
   date,
   index,
   integer,
@@ -146,7 +147,7 @@ export const agents = pgTable(
   {
     id: id(),
     tenantId: tenantId(),
-    /** The shared Sender Profile. The same for every user, so never enough on its own. */
+    /** The tenant's own Sender Profile. Match it together with the agent, never alone. */
     sentAccountId: text("sent_account_id").notNull(),
     sentAgentId: text("sent_agent_id").notNull(),
     ownerContactId: text("owner_contact_id"),
@@ -223,7 +224,7 @@ export const provisions = pgTable("provisions", {
   /** Names one agent to set up. Starting again with the same key resumes. */
   key: text("key").primaryKey(),
   tenantId: tenantId(),
-  /** Reserved E.164 sender number from `phone_numbers`, if assigned via the pool. */
+  /** The number of the tenant's profile in `sender_profiles`, if it came from the pool. */
   senderNumber: text("sender_number"),
   /** Becomes the ID of the row in `agents`. */
   connectionId: uuid("connection_id").notNull().unique().defaultRandom(),
@@ -257,42 +258,68 @@ export const providerSpend = pgTable(
 );
 
 /**
- * Shared 10DLC number pool on the campaign (pilot cap: 49 total, including protected numbers).
- * Routing table: pool reservation must count and lock across all tenants.
+ * Ready-made Sender Profiles, each with its own key and one 10DLC number, for one tenant each.
+ * Operator scripts create and delete them. Signup only reserves one. A routing table: reserving
+ * must see and lock every row.
+ *
+ * creating → provisioning → available → reserved → assigned → cooling → deleted, or `failed`
+ * when the profile exists but its key was lost.
  */
-export const phoneNumbers = pgTable(
-  "phone_numbers",
+export const senderProfiles = pgTable(
+  "sender_profiles",
   {
-    /** E.164 number on the Sent profile. */
-    phone: text("phone").primaryKey(),
-    sentAccountId: text("sent_account_id").notNull(),
+    /** Also in the profile's name on Sent, which is how a lost one is found again. */
+    id: id(),
+    /** Null until Sent has answered. */
+    sentProfileId: text("sent_profile_id").unique(),
+    /** Encrypted by the vault. Sent shows it once, and nothing can replace it. */
+    apiKey: text("api_key"),
+    /** E.164. Null until Sent assigns it, and again once the profile is deleted. */
+    phone: text("phone").unique(),
     status: text("status", {
-      enum: ["available", "reserved", "assigned", "cooling", "protected"],
+      enum: [
+        "creating",
+        "provisioning",
+        "available",
+        "reserved",
+        "assigned",
+        "cooling",
+        "deleted",
+        "failed",
+      ],
     })
       .notNull()
-      .default("available"),
+      .default("creating"),
     tenantId: uuid("tenant_id").references(() => tenants.id, {
       onDelete: "set null",
     }),
+    /** The idempotency key of the create. Sent replays the answer, key and all, for 24 hours. */
+    writeKey: text("write_key").notNull(),
     reservedAt: time("reserved_at"),
     coolingUntil: time("cooling_until"),
     createdAt: createdAt(),
   },
   (t) => [
-    uniqueIndex("phone_numbers_one_active_per_tenant")
+    uniqueIndex("sender_profiles_one_per_tenant")
       .on(t.tenantId)
       .where(sql`status in ('reserved', 'assigned')`),
-    index("phone_numbers_status").on(t.status, t.coolingUntil),
+    index("sender_profiles_status").on(t.status, t.createdAt),
+    // Nobody can be given a profile that couldn't send or be called.
+    check(
+      "sender_profiles_usable",
+      sql`status not in ('available', 'reserved', 'assigned') or (sent_profile_id is not null and api_key is not null and phone is not null)`,
+    ),
   ],
 );
 
-/** Signups recorded when the 49-number pilot pool is full. */
+/** Signups recorded when no Sender Profile is free. */
 export const waitlist = pgTable("waitlist", {
   id: id(),
   phone: text("phone").notNull().unique(),
   name: text("name").notNull(),
   timeZone: text("time_zone").notNull().default("America/New_York"),
   consentSmsAt: time("consent_sms_at").notNull(),
+  consentVersion: text("consent_version"), // Unknown for pre-versioning entries.
   createdAt: createdAt(),
 });
 

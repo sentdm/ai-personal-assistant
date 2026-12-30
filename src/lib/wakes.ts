@@ -140,9 +140,10 @@ export async function sendWake(
     return endWake(app, job, { status: "failed", reason: "not_linked" });
 
   const context = await renderContext(app, connection);
+  const sent = await app.sentFor(connection.accountId);
   let updated;
   try {
-    updated = await app.sent.instances.update(
+    updated = await sent.instances.update(
       agentId,
       ownerInstanceId,
       { context, wake: true },
@@ -260,9 +261,10 @@ async function countedTurns(
  */
 async function readEvents(
   app: App,
-  { connectionId, agentId }: McpConnection,
+  { connectionId, accountId, agentId }: McpConnection,
   instanceId: string,
 ) {
+  const sent = await app.sentFor(accountId);
   const here = and(
     eq(agents.id, connectionId),
     eq(agents.ownerInstanceId, instanceId),
@@ -278,7 +280,7 @@ async function readEvents(
   const events = [];
   let complete = false;
   for (let page = 0; page < EVENT_PAGES_PER_CHECK && !complete; page++) {
-    const { items, next_cursor } = await app.sent.instances
+    const { items, next_cursor } = await sent.instances
       .listEvents(agentId, instanceId, { limit: 500, cursor })
       .catch(async (error: unknown) => {
         // We don't know how long Sent honors a cursor. The retry starts from the beginning.

@@ -79,10 +79,11 @@ export async function refreshContext(
   connection: McpConnection,
   key: string,
 ): Promise<void> {
-  const { agentId, ownerInstanceId } = connection;
+  const { accountId, agentId, ownerInstanceId } = connection;
   if (!ownerInstanceId) return;
+  const sent = await app.sentFor(accountId);
   try {
-    await app.sent.instances.update(
+    await sent.instances.update(
       agentId,
       ownerInstanceId,
       { context: await renderContext(app, connection) },

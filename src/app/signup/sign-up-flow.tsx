@@ -2,6 +2,8 @@
 
 import { useEffect, useState, type FormEvent } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { SMS_CONSENT_VERSION } from "./sms-consent";
 import { authClient } from "@/components/auth-client";
 import { FormValidationSync } from "@/components/form-validation-sync";
 
@@ -14,6 +16,7 @@ interface SignUpFlowProps {
 }
 
 export function SignUpFlow({ signedInName }: SignUpFlowProps) {
+  const router = useRouter();
   const [step, setStep] = useState<"account" | "phone" | "done" | "waitlist">(
     signedInName ? "phone" : "account",
   );
@@ -64,13 +67,30 @@ export function SignUpFlow({ signedInName }: SignUpFlowProps) {
 
   async function claimNumber(event: FormEvent) {
     event.preventDefault();
+    // Email signup has already created the account. Skipping SMS sends no phone data.
+    if (!consentSms) {
+      router.replace("/account");
+      router.refresh();
+      return;
+    }
     setBusy(true);
     setError(null);
     const res = await fetch("/api/signup", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ phone, name, timeZone, consentSms }),
-    });
+      body: JSON.stringify({
+        phone,
+        name,
+        timeZone,
+        consentSms,
+        consentVersion: SMS_CONSENT_VERSION,
+      }),
+    }).catch(() => null);
+    if (!res) {
+      setBusy(false);
+      setError("Could not finish setup. Check your connection and try again.");
+      return;
+    }
     const data = (await res.json().catch(() => null)) as
       | { status: "provisioning"; senderNumber: string; ready: boolean }
       | { status: "waitlisted" }
@@ -181,7 +201,15 @@ export function SignUpFlow({ signedInName }: SignUpFlowProps) {
         className="flex flex-col gap-4"
       >
         <FormValidationSync formId="signup-account-form" />
-        <p className="sent-eyebrow">Step 1 of 2</p>
+        <div className="space-y-2">
+          <p className="sent-eyebrow">Sent Assistant · Step 1 of 2</p>
+          <h1 className="font-display text-3xl text-sent-fg">
+            Create your account
+          </h1>
+          <p className="text-sm text-sent-muted-fg">
+            You can turn on text messages in the next step.
+          </p>
+        </div>
 
         <div className="flex flex-col gap-1 text-sm">
           <label htmlFor="signup-name" className="font-medium text-sent-fg">
@@ -295,26 +323,42 @@ export function SignUpFlow({ signedInName }: SignUpFlowProps) {
       className="flex flex-col gap-4"
     >
       <FormValidationSync formId="signup-phone-form" />
-      <p className="sent-eyebrow">Step 2 of 2</p>
+      <div className="space-y-2">
+        <p className="sent-eyebrow">Sent Assistant · Step 2 of 2</p>
+        <h1 className="font-display text-3xl text-sent-fg">
+          Text your personal assistant
+        </h1>
+        <p className="text-sm leading-relaxed text-sent-muted-fg">
+          Your account is ready. Text messages are optional. You can turn them
+          on later from your account.
+        </p>
+      </div>
 
       <div className="flex flex-col gap-1 text-sm">
         <label htmlFor="signup-phone" className="font-medium text-sent-fg">
-          Mobile number
+          Mobile number{" "}
+          {!consentSms && (
+            <span className="font-normal text-sent-muted-fg">(optional)</span>
+          )}
         </label>
         <span id="signup-phone-hint" className="text-xs text-sent-muted-fg">
-          Include country code, like +12125550100.
+          Include your country code.
         </span>
         <input
           id="signup-phone"
           type="tel"
-          required
+          required={consentSms}
+          disabled={busy}
           pattern="\+[1-9]\d{7,14}"
           placeholder="+12125550100"
           autoComplete="tel"
           aria-describedby="signup-phone-hint"
           data-error="signup-phone-error"
           value={phone}
-          onChange={(e) => setPhone(e.target.value)}
+          onChange={(e) => {
+            setPhone(e.target.value);
+            setError(null);
+          }}
           className="sent-input rounded-lg border px-3 py-2 font-mono text-sm"
         />
         <div id="signup-phone-error" className="field-error">
@@ -325,48 +369,82 @@ export function SignUpFlow({ signedInName }: SignUpFlowProps) {
         </div>
       </div>
 
-      <div className="flex flex-col gap-1 text-sm">
-        <label htmlFor="signup-tz" className="font-medium text-sent-fg">
-          Time zone
+      <div className="space-y-2.5 rounded-xl border border-sent-border bg-sent-bg p-4 text-sm leading-relaxed">
+        <label
+          htmlFor="signup-consent"
+          className="sent-checkbox-label flex cursor-pointer items-start gap-3 text-sent-fg"
+        >
+          <input
+            id="signup-consent"
+            type="checkbox"
+            disabled={busy}
+            checked={consentSms}
+            aria-describedby="signup-sms-details signup-sms-links"
+            onChange={(e) => {
+              setConsentSms(e.target.checked);
+              setError(null);
+            }}
+            className="sent-checkbox mt-1 size-4 shrink-0"
+          />
+          <span>
+            I agree to receive text messages from my Sent personal assistant,
+            including replies, reminders and task updates I request.
+          </span>
         </label>
-        <span id="signup-tz-hint" className="text-xs text-sent-muted-fg">
-          Example: America/New_York
-        </span>
-        <input
-          id="signup-tz"
-          type="text"
-          required
-          aria-describedby="signup-tz-hint"
-          data-error="signup-tz-error"
-          value={timeZone}
-          onChange={(e) => setTimeZone(e.target.value)}
-          className="sent-input rounded-lg border px-3 py-2 font-mono text-sm"
-        />
-        <div id="signup-tz-error" className="field-error">
-          <span role="img" aria-label="Error">
-            !
-          </span>{" "}
-          Enter a time zone.
-        </div>
+        <p id="signup-sms-details" className="pl-7 text-sent-muted-fg">
+          Message frequency varies. Message and data rates may apply. Reply{" "}
+          <strong>STOP</strong> to opt out or <strong>HELP</strong> for help.
+          Consent is not a condition of purchase.
+        </p>
+        <p
+          id="signup-sms-links"
+          className="flex flex-wrap gap-x-4 pl-7 font-medium text-sent-accent"
+        >
+          <a
+            className="underline underline-offset-2"
+            href="https://www.sent.dm/legal/terms-of-service"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            Terms of Service
+          </a>
+          <a
+            className="underline underline-offset-2"
+            href="https://www.sent.dm/legal/privacy-policy"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            Privacy Policy
+          </a>
+        </p>
       </div>
 
-      <label
-        htmlFor="signup-consent"
-        className="sent-checkbox-label flex items-start gap-2.5 text-xs leading-relaxed text-sent-muted-fg"
-      >
-        <input
-          id="signup-consent"
-          type="checkbox"
-          required
-          checked={consentSms}
-          onChange={(e) => setConsentSms(e.target.checked)}
-          className="sent-checkbox mt-0.5 size-4 shrink-0"
-        />
-        <span>
-          I agree to receive texts and reminders from my assistant on this
-          number. Reply STOP anytime.
-        </span>
-      </label>
+      {consentSms && (
+        <div className="flex flex-col gap-1 text-sm">
+          <label htmlFor="signup-tz" className="font-medium text-sent-fg">
+            Time zone
+          </label>
+          <span id="signup-tz-hint" className="text-xs text-sent-muted-fg">
+            Reminders use this time zone.
+          </span>
+          <input
+            id="signup-tz"
+            type="text"
+            required
+            aria-describedby="signup-tz-hint"
+            data-error="signup-tz-error"
+            value={timeZone}
+            onChange={(e) => setTimeZone(e.target.value)}
+            className="sent-input rounded-lg border px-3 py-2 font-mono text-sm"
+          />
+          <div id="signup-tz-error" className="field-error">
+            <span role="img" aria-label="Error">
+              !
+            </span>{" "}
+            Enter a time zone.
+          </div>
+        </div>
+      )}
 
       {error && (
         <p role="alert" className="text-sm text-red-600 dark:text-red-400">
@@ -376,10 +454,15 @@ export function SignUpFlow({ signedInName }: SignUpFlowProps) {
 
       <button
         type="submit"
+        formNoValidate={!consentSms}
         disabled={busy}
         className="rounded-lg bg-sent-accent px-4 py-2.5 text-sm font-medium text-sent-accent-fg transition-opacity hover:opacity-90 disabled:opacity-50"
       >
-        {busy ? "Setting up…" : "Get my number"}
+        {busy
+          ? "Setting up…"
+          : consentSms
+            ? "Get my number"
+            : "Continue without texts"}
       </button>
     </form>
   );
