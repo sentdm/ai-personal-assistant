@@ -42,7 +42,7 @@ export interface TeardownResult {
  * Retire one tenant cleanly in architecture-plan order:
  * 1. Immediately disable agent/tenant/user and revoke web sessions so no credential works.
  * 2. Cancel queued jobs, deny pending approvals, and delete encrypted external credentials.
- * 3. Revoke/delete MCP server, stop and delete the Sent agent (which removes its webhook).
+ * 3. Stop and delete the Sent agent, which removes its MCP server and webhook too.
  * 4. Let the tenant's Sender Profile cool off. An operator script deletes it later.
  * 5. Erase private tenant data (keeping immutable audit_log rows).
  */
@@ -76,10 +76,7 @@ export async function teardownTenant(
       });
 
     const [prov] = await tx
-      .select({
-        sentAgentId: provisions.sentAgentId,
-        mcpServerId: provisions.mcpServerId,
-      })
+      .select({ sentAgentId: provisions.sentAgentId })
       .from(provisions)
       .where(eq(provisions.tenantId, tenantId));
 
@@ -128,7 +125,6 @@ export async function teardownTenant(
     return {
       accountId: agentRows[0]?.accountId,
       sentAgentId: agentRows[0]?.sentAgentId ?? prov?.sentAgentId ?? null,
-      mcpServerId: prov?.mcpServerId ?? null,
     };
   });
 
@@ -148,7 +144,8 @@ export async function teardownTenant(
     await tx.delete(credentials);
   });
 
-  // 3. Remove MCP server, stop agent, and delete agent on Sent (cascade deletes webhook).
+  // 3. Its tools stopped working in step 1, so the agent can simply go. Sent refuses to delete
+  // one that is live or paused.
   let deletedAgentId: string | null = null;
   if (target.sentAgentId) {
     const agentId = target.sentAgentId;
@@ -159,26 +156,8 @@ export async function teardownTenant(
     if (!accountId) throw new Error("The agent has no Sender Profile.");
     const sent = await app.sentFor(accountId);
     try {
-      const live = await sent.agents.get(agentId);
-      const serverIds = new Set(
-        (live.connected_mcp_servers ?? []).map((s) => s.server_id),
-      );
-      if (target.mcpServerId) serverIds.add(target.mcpServerId);
-      for (const serverId of serverIds) {
-        // L7 proved empty-grant applies immediately before server deletion.
-        await sent.mcpServers
-          .setGrant(
-            agentId,
-            serverId,
-            { tools: [] },
-            {
-              idempotencyKey: `td-revoke-${tenantId.slice(0, 8)}-${serverId.slice(0, 8)}`,
-            },
-          )
-          .catch(ignoreNotFound);
-        await sent.mcpServers.delete(agentId, serverId).catch(ignoreNotFound);
-      }
-      if (live.status === "live" || live.status === "paused") {
+      const { status } = await sent.agents.get(agentId);
+      if (status === "live" || status === "paused") {
         await sent.agents
           .stop(agentId, { idempotencyKey: `td-stop-${tenantId}` })
           .catch(ignoreNotFound);
