@@ -14,34 +14,37 @@ When your Sent account also hosts agents or numbers that aren't part of this pro
 
 ## Layout
 
-| Path                                             | What it holds                                                                 |
-| ------------------------------------------------ | ----------------------------------------------------------------------------- |
-| `src/app/`                                       | Pages and routes. Routes stay thin and call `src/lib`.                        |
-| `src/app/api/mcp/`                               | Where Sent calls our MCP tools                                                |
-| `src/app/api/webhooks/sent/[agentId]/`           | Per-agent webhook receiver. `agentId` is our internal UUID, not Sent's.       |
-| `src/lib/sent/`                                  | Isolated Sent v3 adapter: client, transport, guard, schemas, v2 HMAC webhooks |
-| `src/lib/app.ts`, `server.ts`                    | Dependency container and production wiring                                    |
-| `src/lib/env.ts`                                 | The only file in `src/` allowed to read `process.env`                         |
-| `src/lib/db/`                                    | Schema and client. `tenant()` sees one tenant's rows, `system()` none.        |
-| `src/lib/mcp/`                                   | MCP broker: token auth, owner check, policy, idempotent writes                |
-| `src/lib/tools/`                                 | Agent tools, registered in `index.ts`                                         |
-| `src/lib/providers/`                             | Calendar, email, and search: interfaces, fakes, Composio, Google, and Exa     |
-| `src/lib/provisioning/`                          | Signup, the profile pool, resumable agent setup, upgrades, and teardown       |
-| `src/lib/profile-clients.ts`                     | The Sent client for one tenant's profile, with that profile's own key         |
-| `src/lib/credentials.ts`, `vault.ts`             | AES-256-GCM encrypted per-tenant credentials and webhook secrets              |
-| `src/lib/approvals/`, `wakes.ts`, `reminders.ts` | Saved-action approvals (reply code & web `/approvals`) and agent wakes        |
-| `src/lib/jobs/`                                  | Durable Postgres job queue and workers                                        |
-| `src/lib/webhooks/`                              | Verified agent event handlers and `webhook-id` deduplication                  |
-| `src/lib/web/`                                   | Provenance-checked `web_fetch`, SSRF address checks, HTML-to-text             |
-| `src/lib/instinct/`                              | Pure TypeScript policy, approval, and cron helpers (framework-agnostic)       |
-| `config/agent-v1/`                               | Active agent goal and skills                                                  |
-| `config/agent/`                                  | Unmodified upstream `open-instinct` reference (hashes verified by test)       |
-| `drizzle/`                                       | SQL migrations (`0001_roles.sql` is hand-written for RLS roles)               |
-| `dev/`                                           | Local Postgres runner, Sent/Google/Composio stubs, `doctor.ts`, `smoke.ts`    |
-| `scripts/phase0/`, `scripts/phase2/`, `phase3/`  | Opt-in live verification scripts                                              |
-| `scripts/phase4/`                                | Operator commands that check, fill, and empty the pool of Sender Profiles     |
-| `docs/`                                          | Why each user gets their own Sender Profile                                   |
-| `tests/`                                         | Vitest suite. Global `fetch` is blocked. `*.db.test.ts` gets a real Postgres. |
+| Path                                             | What it holds                                                                                                              |
+| ------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------- |
+| `src/app/`                                       | Pages and routes. Routes stay thin and call `src/lib`.                                                                     |
+| `src/app/demo/`                                  | The public demo: made-up scenes that run the real policy and approval code                                                 |
+| `src/components/`                                | Shared parts of the pages. `site.ts` holds the name, links and Deploy button                                               |
+| `src/app/api/mcp/`                               | Where Sent calls our MCP tools                                                                                             |
+| `src/app/api/webhooks/sent/[agentId]/`           | Per-agent webhook receiver. `agentId` is our internal UUID, not Sent's.                                                    |
+| `src/lib/sent/`                                  | Isolated Sent v3 adapter: client, transport, guard, schemas, v2 HMAC webhooks                                              |
+| `src/lib/app.ts`, `server.ts`                    | Dependency container and production wiring                                                                                 |
+| `src/lib/env.ts`                                 | The only file in `src/` allowed to read `process.env`                                                                      |
+| `src/lib/db/`                                    | Schema and client. `tenant()` sees one tenant's rows, `system()` none.                                                     |
+| `src/lib/mcp/`                                   | MCP broker: token auth, owner check, policy, idempotent writes                                                             |
+| `src/lib/tools/`                                 | Agent tools, registered in `index.ts`                                                                                      |
+| `src/lib/providers/`                             | Calendar, email, and search: interfaces, fakes, Composio, Google, and Exa                                                  |
+| `src/lib/provisioning/`                          | Signup, the profile pool, resumable agent setup, upgrades, and teardown                                                    |
+| `src/lib/profile-clients.ts`                     | The Sent client for one tenant's profile, with that profile's own key                                                      |
+| `src/lib/credentials.ts`, `vault.ts`             | AES-256-GCM encrypted per-tenant credentials and webhook secrets                                                           |
+| `src/lib/approvals/`, `wakes.ts`, `reminders.ts` | Saved-action approvals (reply code & web `/approvals`) and agent wakes                                                     |
+| `src/lib/calls.ts`                               | Phone calls: tools stay locked until the owner texts that call's code                                                      |
+| `src/lib/jobs/`                                  | Durable Postgres job queue and workers                                                                                     |
+| `src/lib/webhooks/`                              | Verified agent event handlers and `webhook-id` deduplication                                                               |
+| `src/lib/web/`                                   | Provenance-checked `web_fetch`, SSRF address checks, HTML-to-text                                                          |
+| `src/lib/instinct/`                              | Pure TypeScript policy, approval, and cron helpers (framework-agnostic)                                                    |
+| `config/agent-v1/`                               | Active agent goal and skills                                                                                               |
+| `config/agent/`                                  | Unmodified upstream `open-instinct` reference (hashes verified by test)                                                    |
+| `drizzle/`                                       | SQL migrations (`0001_roles.sql` is hand-written for RLS roles)                                                            |
+| `dev/`                                           | Local Postgres, stubs, `doctor.ts`, `smoke.ts`, and `vercel-database.ts`, which each production build on Vercel runs first |
+| `scripts/phase0/`, `scripts/phase2/`, `phase3/`  | Opt-in live verification scripts                                                                                           |
+| `scripts/phase4/`                                | Operator commands that check, fill, and empty the pool of Sender Profiles                                                  |
+| `docs/`                                          | Why each user gets their own Sender Profile                                                                                |
+| `tests/`                                         | Vitest suite. Global `fetch` is blocked. `*.db.test.ts` gets a real Postgres.                                              |
 
 ## Commands
 
@@ -62,6 +65,7 @@ When your Sent account also hosts agents or numbers that aren't part of this pro
 3. Make `write` safe to execute twice with the same `writeId`. Throw `ToolError` only when nothing was written.
 4. Wrap third-party / external content in `wrapUntrusted`.
 5. Add test arguments in `tests/isolation/every-tool.db.test.ts` and document the tool in `config/agent-v1/` (use `<!-- if tool_name -->` / `<!-- unless tool_name -->` for conditional lines). Users who already have an agent get it only after `npm run agents:upgrade`.
+6. Call it only through the broker, which locks every tool while an unconfirmed phone call is on.
 
 Any new table with `tenant_id` must enable the `ownRows()` policy and `FORCE ROW LEVEL SECURITY` in a migration.
 
@@ -70,6 +74,9 @@ Any new table with `tenant_id` must enable the `ownRows()` policy and `FORCE ROW
 - Never use a fake provider against real Sent. `realProviders` in `src/lib/providers/index.ts` defines live capabilities.
 - `web_fetch` opens only URLs recorded by `src/lib/web/provenance.ts`; never record model-invented URLs.
 - Every module in `src/lib` starts with `import "server-only"`, except `src/lib/instinct` (which stays framework- and I/O-free).
+- Caller ID can be faked and a tool call doesn't say that it came from a call, so never unlock a tool because of who is calling. Only the owner's texted code does (`src/lib/calls.ts`).
+- `signupForPilot` answers `in_use` for a phone or login that belongs to someone else. Never return another login's number.
+- Database errors must not carry values: `src/lib/db/client.ts` strips them. Keep it that way in logs.
 - Keep pages as Server Components; put `"use client"` only on small interactive leaves and never pass secrets to client props.
 - Read configuration only via `getEnv()` or `requireEnv()` in `src/lib/env.ts`. Never add `NEXT_PUBLIC_`, `VITE_`, or `EXPO_PUBLIC_` prefixes for server credentials.
 - Fail closed on missing config, unknown callers, or unreadable policy.

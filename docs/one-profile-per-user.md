@@ -1,6 +1,6 @@
 # Why each user gets their own Sender Profile
 
-Each user gets one Sender Profile, one US 10DLC number and one agent. The profile inherits the organization's brand, billing and approved 10DLC campaign. The agent starts from an organization template, and this repo overrides its goal, skills, model and limits.
+Each user gets one Sender Profile, one US 10DLC number for texts and calls, and one agent. The profile inherits the organization's brand, billing and approved 10DLC campaign. The agent starts from an organization template, and this repo overrides its goal, skills, model and limits.
 
 ```text
 Organization      brand, billing, one approved campaign, one agent template
@@ -14,7 +14,7 @@ This follows the model Sent [recommends for platforms](https://docs.sent.dm/star
 ## Why one agent per user
 
 - **A tool call names the agent, never the person.** Sent calls our tools with the agent's token and no contact, conversation or user ID. If users shared an agent, our server couldn't tell whose calendar to open.
-- **Limits and routes belong to the agent.** Each user gets their own spend cap, webhook, tool permissions and voice route.
+- **Limits and routes belong to the agent.** Each user gets their own spend cap, webhook, tool permissions and phone line. A number sends its calls to one agent.
 
 ## Why one profile per user
 
@@ -66,6 +66,7 @@ If you never design agents in the dashboard, you could drop the template and sen
 
 - Whether a STOP, or Sent's limit on how often a contact is texted, carries across profiles that share a campaign.
 - Whether deleting a profile always frees its place. Sent calls that cleanup best effort and doesn't report the result, so `npm run profiles:check` shows a best and a worst case.
+- How a real phone call goes. We set up and removed a voice line live on 2026-12-30, without calling it. Sent reported the route as `agent_pending` for the 36 seconds we watched.
 - How an agent behaves on one of these profiles over time. We have set up and removed agents on them live, but only for a short while.
 - Whether an agent that Sent paused at its spend cap resumes as documented, and whether a live agent takes an upgrade as documented. Both are tested only against our local stand-in for Sent.
 
@@ -77,13 +78,14 @@ If you never design agents in the dashboard, you could drop the template and sen
 
 ## Where it is in the code
 
-| Part                                            | Code                                                          |
-| ----------------------------------------------- | ------------------------------------------------------------- |
-| Create, check and delete profiles (operator)    | [`scripts/phase4/`](../scripts/phase4/README.md)              |
-| Check new numbers, reserve and release profiles | `src/lib/provisioning/profile-pool.ts`, `signup.ts`           |
-| Set up the agent from the template and check it | `src/lib/provisioning/provisioner.ts`                         |
-| Use one user's own key                          | `src/lib/profile-clients.ts`                                  |
-| Refuse to delete any profile but the one named  | `src/lib/sent/guard.ts`                                       |
-| Upgrade existing agents in stages (operator)    | `src/lib/provisioning/upgrades.ts`                            |
-| Resume an agent, reopen a conversation          | `src/lib/agent-health.ts`, `owner-conversation.ts`            |
-| Tests for sharing, reuse and lost answers       | `tests/provisioning/profile-pool.db.test.ts`, `tests/phase3/` |
+| Part                                                   | Code                                                          |
+| ------------------------------------------------------ | ------------------------------------------------------------- |
+| Create, check and delete profiles (operator)           | [`scripts/phase4/`](../scripts/phase4/README.md)              |
+| Check new numbers, reserve and release profiles        | `src/lib/provisioning/profile-pool.ts`, `signup.ts`           |
+| Set up the agent from the template and check it        | `src/lib/provisioning/provisioner.ts`                         |
+| Phone calls: the line, and the code that unlocks tools | `src/lib/provisioning/voice.ts`, `src/lib/calls.ts`           |
+| Use one user's own key                                 | `src/lib/profile-clients.ts`                                  |
+| Refuse to delete any profile but the one named         | `src/lib/sent/guard.ts`                                       |
+| Upgrade existing agents in stages (operator)           | `src/lib/provisioning/upgrades.ts`                            |
+| Resume an agent, reopen a conversation                 | `src/lib/agent-health.ts`, `owner-conversation.ts`            |
+| Tests for sharing, reuse and lost answers              | `tests/provisioning/profile-pool.db.test.ts`, `tests/phase3/` |

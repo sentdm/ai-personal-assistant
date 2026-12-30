@@ -25,6 +25,8 @@ export const PEOPLE = {
   sam: { name: "Sam", phone: "+13125550102", timeZone: "America/Chicago" },
 } as const;
 const STRANGER = "+14155550103";
+/** One each, and one for whoever signs up on the website. */
+const PROFILES = Object.keys(PEOPLE).length + 1;
 
 export interface LocalPerson {
   tenantId: string;
@@ -37,6 +39,8 @@ export interface Local {
   stub: SentStub;
   server: StubServer;
   people: Record<keyof typeof PEOPLE, LocalPerson>;
+  /** The website. One more person can sign up on it. */
+  url: string;
   stop(): Promise<void>;
 }
 
@@ -74,7 +78,11 @@ export async function startLocal(options: {
     cleanup.push(() => server.close());
     if (!isLoopback(server.url)) throw new Error("The stub must be local.");
 
+    const port = await freePort();
+    const url = `http://127.0.0.1:${port}`;
     const env = localEnv({
+      APP_BASE_URL: url,
+      BETTER_AUTH_SECRET: randomBytes(32).toString("base64"),
       SENT_API_BASE_URL: server.url,
       SENT_LIVE_CALLS_ENABLED: "false",
       SENT_AGENT_TEMPLATE_ID: stub.addTemplate({}),
@@ -82,8 +90,6 @@ export async function startLocal(options: {
       CREDENTIAL_ENCRYPTION_KEY: randomBytes(32).toString("base64"),
       CREDENTIAL_ENCRYPTION_KEY_ID: "local",
     });
-    const port = await freePort();
-    const url = `http://127.0.0.1:${port}`;
     const run = (name: string, args: string[]) => {
       const child = start(name, args, env);
       cleanup.push(() => end(child));
@@ -119,14 +125,14 @@ export async function startLocal(options: {
       // The stranger has Maya's assistant's number.
       { name: "stranger", phone: STRANGER, agentId: people.maya.sentAgentId },
     );
-    return { app, stub, server, people, stop };
+    return { app, stub, server, people, url, stop };
   } catch (error) {
     await stop();
     throw error;
   }
 }
 
-/** One profile each, bought the way an operator does it. Only this has the organization's key. */
+/** Buys the profiles the way an operator does. Only this has the organization's key. */
 async function fillPoolFrom(
   stub: SentStub,
   { db, vault, now, agentTemplateId }: App,
@@ -140,12 +146,11 @@ async function fillPoolFrom(
       protectedNumbers: [],
     },
     {
-      count: Object.keys(PEOPLE).length,
+      count: PROFILES,
       ...{ campaignId: stub.campaigns[0]!.id, templateId: agentTemplateId },
     },
   );
-  if (ready !== Object.keys(PEOPLE).length)
-    throw new Error("The pool didn't fill.");
+  if (ready !== PROFILES) throw new Error("The pool didn't fill.");
 }
 
 /** Sign up as the page does, and let the worker set up the agent. */

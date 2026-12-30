@@ -3,9 +3,11 @@
  * the main paths end to end. No model and no network.
  */
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { REFUSED } from "@/lib/mcp/broker";
 import { jobs as jobRows, reminders } from "@/lib/db/schema";
+import { SMS_CONSENT_VERSION } from "@/app/signup/sms-consent";
 import { PEOPLE, startLocal } from "./local";
 import type { Brain, ToolAnswer } from "./sent-stub/stub";
 
@@ -155,6 +157,43 @@ async function main(): Promise<void> {
       text: "Call Ana!",
     });
     passed("a due reminder wakes the right agent");
+
+    const origin = { origin: local.url, "content-type": "application/json" };
+    const post = (path: string, body: object, cookie = "") =>
+      fetch(`${local.url}${path}`, {
+        method: "POST",
+        headers: { ...origin, cookie },
+        body: JSON.stringify(body),
+      });
+    const created = await post("/api/auth/sign-up/email", {
+      ...{ name: "Nia", email: "nia@example.com" },
+      password: randomUUID(),
+    });
+    assert.equal(created.status, 200);
+    const cookie = created.headers
+      .getSetCookie()
+      .map((line) => line.split(";")[0])
+      .join("; ");
+    const optIn = { consentSms: true, consentVersion: SMS_CONSENT_VERSION };
+    const nia = { ...optIn, name: "Nia", phone: "+12125550104" };
+    const claimed = await post("/api/signup", nia, cookie);
+    assert.equal(claimed.status, 200);
+    const { senderNumber } = (await claimed.json()) as { senderNumber: string };
+    const account = async () => {
+      const page = await fetch(`${local.url}/account`, { headers: { cookie } });
+      return page.text();
+    };
+    await until("the new assistant is ready", 30, async () =>
+      (await account()).includes("Ready for texts and calls"),
+    );
+    assert.ok((await account()).includes(senderNumber));
+    const taken = await post(
+      "/api/signup",
+      { ...nia, phone: "+12125550105" },
+      cookie,
+    );
+    assert.equal(taken.status, 409);
+    passed("someone signs up on the website and gets a number");
 
     const { rows } = await app.db.system((tx) =>
       tx.execute("select 1 from jobs where status = 'failed'"),

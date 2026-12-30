@@ -1,5 +1,6 @@
 import "server-only";
 import { z } from "zod";
+import { asAppRole } from "@/lib/db/role";
 
 const SENT_API_ORIGIN = "https://api.sent.dm";
 const COMPOSIO_API_ORIGIN = "https://backend.composio.dev";
@@ -34,7 +35,13 @@ const encryptionKey = z.string().refine((value) => {
 const envSchema = z
   .object({
     /** Public HTTPS origin of this app. Sent calls the MCP and webhook routes on it. */
-    APP_BASE_URL: z.url({ protocol: /^https$/ }).optional(),
+    APP_BASE_URL: z
+      .url()
+      .refine(
+        (v) => v.startsWith("https://") || isLoopback(v),
+        "must be HTTPS, or this machine with the local stub",
+      )
+      .optional(),
     /** Shared secret for /api/cron/worker. Fail-closed when unset. */
     CRON_SECRET: z.string().min(16).optional(),
     /** Signing secret for self-hosted Better Auth. Fail-closed when unset. */
@@ -131,14 +138,38 @@ export class EnvError extends Error {
   override readonly name = "EnvError";
 }
 
-export function parseEnv(source: Record<string, string | undefined>): Env {
+type Source = Record<string, string | undefined>;
+
+/** Fills in what a one-click deploy doesn't ask for, from what Vercel and Neon set themselves. */
+function withVercelDefaults(given: Source): Source {
+  const { VERCEL_ENV, VERCEL_PROJECT_PRODUCTION_URL } = given;
+  const { CREDENTIAL_ENCRYPTION_KEY, DATABASE_URL_UNPOOLED } = given;
+  // `vercel env pull` brings Neon's names to an operator's own machine too.
+  if (!VERCEL_ENV && !DATABASE_URL_UNPOOLED) return given;
+  const env = { ...given };
+  if (CREDENTIAL_ENCRYPTION_KEY) env.CREDENTIAL_ENCRYPTION_KEY_ID ??= "v1";
+  // A preview must not register its own address with Sent as if it were the live app.
+  if (VERCEL_ENV === "production" && VERCEL_PROJECT_PRODUCTION_URL)
+    env.APP_BASE_URL ??= `https://${VERCEL_PROJECT_PRODUCTION_URL}`;
+  if (DATABASE_URL_UNPOOLED) {
+    env.DATABASE_MIGRATION_URL ??= DATABASE_URL_UNPOOLED;
+    if (env.DATABASE_URL && CREDENTIAL_ENCRYPTION_KEY)
+      env.DATABASE_URL = asAppRole(
+        { url: env.DATABASE_URL, ownerUrl: DATABASE_URL_UNPOOLED },
+        CREDENTIAL_ENCRYPTION_KEY,
+      );
+  }
+  return env;
+}
+
+export function parseEnv(source: Source): Env {
   // Treat blank and whitespace-only values as unset, the way a copied .env.example has them.
   const present = Object.fromEntries(
     Object.entries(source)
       .map(([key, value]) => [key, value?.trim()] as const)
       .filter(([, value]) => value),
   );
-  const result = envSchema.safeParse(present);
+  const result = envSchema.safeParse(withVercelDefaults(present));
   if (result.success) return result.data;
   const problems = result.error.issues.map(
     (i) => `${i.path.join(".") || "env"} ${i.message}`,
@@ -162,4 +193,13 @@ export function requireEnv<K extends keyof Env>(
   if (value === undefined || value === null)
     throw new EnvError(`${name} is not set.`);
   return value;
+}
+
+/** This deployment's public address, if it has one. A broken setting must not stop the build. */
+export function appOrigin(): string | undefined {
+  try {
+    return getEnv().APP_BASE_URL;
+  } catch {
+    return undefined;
+  }
 }

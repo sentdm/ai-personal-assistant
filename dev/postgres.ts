@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import { Client } from "pg";
+import { APP_ROLE } from "@/lib/db/role";
 
 function binaries(): string {
   const candidates = [
@@ -109,7 +110,7 @@ export async function migrateDatabase(url: string): Promise<void> {
 /** The same database, reached as the restricted role the app uses. */
 export function appUrl(url: string): string {
   const app = new URL(url);
-  app.username = "instinct_app";
+  app.username = APP_ROLE;
   app.password = "";
   return app.toString();
 }

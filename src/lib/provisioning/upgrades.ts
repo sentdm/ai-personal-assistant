@@ -80,7 +80,8 @@ export async function currentRelease(
     throw new Error(
       `The server offers ${unknown.join(", ")}, which this checkout doesn't have. Use the version that is deployed.`,
     );
-  return { ...loadAgentDefinition(new Set(tools)), tools, calls: true };
+  const definition = loadAgentDefinition(new Set(tools));
+  return { ...definition, tools, calls: Boolean(definition.models?.voice) };
 }
 
 /** Save a release under its tag. The same tag and contents give the same release again. */

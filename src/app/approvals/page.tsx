@@ -1,39 +1,27 @@
 import { Suspense } from "react";
+import type { Metadata } from "next";
 import { io } from "next/cache";
 import { headers } from "next/headers";
-import Link from "next/link";
+import { AccountsOff, Loading, Notice, SignInFirst } from "@/components/notice";
+import { Page } from "@/components/page";
 import { listPendingWebApprovals } from "@/lib/approvals/web";
 import { resolveWebAccount } from "@/lib/auth/session";
-import { getApp } from "@/lib/server";
+import { appIfReady } from "@/lib/server";
+import { formatTime } from "@/lib/time";
 import { ApprovalCard } from "./approval-card";
+
+export const metadata: Metadata = {
+  title: "Approvals",
+  robots: { index: false },
+};
 
 async function ApprovalsList() {
   await io();
-  const requestHeaders = await headers();
-
-  let app;
-  try {
-    app = getApp();
-  } catch {
-    return (
-      <div className="rounded-xl border border-sent-border bg-sent-card p-6 text-sm text-sent-muted-fg">
-        Service is temporarily unavailable.
-      </div>
-    );
-  }
-
-  const account = await resolveWebAccount(app.db, requestHeaders, app.now());
+  const app = appIfReady();
+  if (!app) return <AccountsOff />;
+  const account = await resolveWebAccount(app.db, await headers(), app.now());
   const user = account?.user;
-  if (!user) {
-    return (
-      <div className="rounded-xl border border-sent-border bg-sent-card p-6 text-sm text-sent-muted-fg">
-        <Link href="/signin" className="font-medium text-sent-accent underline">
-          Sign in
-        </Link>{" "}
-        to review pending approvals.
-      </div>
-    );
-  }
+  if (!user) return <SignInFirst to="Review Approvals" />;
 
   const pending = (
     await Promise.all(
@@ -41,56 +29,54 @@ async function ApprovalsList() {
     )
   ).flat();
 
-  if (pending.length === 0) {
+  if (pending.length === 0)
     return (
-      <div className="rounded-xl border border-dashed border-sent-line-strong bg-sent-card p-8 text-center">
-        <p className="text-sm font-medium text-sent-fg">
-          Nothing waiting for approval
-        </p>
-        <p className="mt-1 text-xs text-sent-muted-fg">
-          Emails and shared calendar changes will show up here before they go
-          out.
-        </p>
-      </div>
+      <Notice title="Nothing Is Waiting for You">
+        When your assistant wants to email someone, invite them, or change an
+        event they’re in, it shows up here and in your texts.
+      </Notice>
     );
-  }
 
   return (
-    <div className="flex flex-col gap-4">
+    <ul className="flex flex-col gap-5">
       {pending.map((item) => (
-        <ApprovalCard
-          key={item.actionId}
-          actionId={item.actionId}
-          tenantId={item.tenantId}
-          tool={item.tool}
-          summary={item.summary}
-          args={
-            item.args && typeof item.args === "object"
-              ? (item.args as Record<string, unknown>)
-              : {}
-          }
-          argsJson={JSON.stringify(item.args, null, 2)}
-          expiresAt={item.expiresAt}
-        />
+        <li key={item.actionId}>
+          <ApprovalCard
+            actionId={item.actionId}
+            tenantId={item.tenantId}
+            tool={item.tool}
+            summary={item.summary}
+            details={detailsOf(item.args)}
+            expires={formatTime(new Date(item.expiresAt), user.timeZone)}
+          />
+        </li>
       ))}
-    </div>
+    </ul>
   );
+}
+
+/** The saved arguments as text, so nobody approves something the summary left out. */
+function detailsOf(args: unknown): [name: string, value: string][] {
+  if (!args || typeof args !== "object") return [];
+  return Object.entries(args).map(([name, value]) => [
+    name,
+    Array.isArray(value)
+      ? value.map(String).join(", ")
+      : typeof value === "string"
+        ? value
+        : JSON.stringify(value),
+  ]);
 }
 
 export default function ApprovalsPage() {
   return (
-    <main className="mx-auto flex w-full max-w-2xl flex-1 flex-col gap-6 px-5 py-12 sm:px-8">
-      <div>
-        <h1 className="font-display text-3xl text-sent-fg">Approvals</h1>
-        <p className="mt-1.5 text-sm text-sent-muted-fg">
-          Review actions before your assistant sends them.
-        </p>
-      </div>
-      <Suspense
-        fallback={<p className="text-sm text-sent-muted-fg">Loading…</p>}
-      >
+    <Page
+      title="Approvals"
+      intro="Your assistant does none of this until you say yes."
+    >
+      <Suspense fallback={<Loading />}>
         <ApprovalsList />
       </Suspense>
-    </main>
+    </Page>
   );
 }

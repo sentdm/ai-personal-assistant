@@ -1,160 +1,153 @@
 "use client";
 
-import { useRouter } from "next/navigation";
 import { useState } from "react";
+import { useRouter } from "next/navigation";
+import { FormError } from "@/components/field";
 
-const STATUS_STYLE: Record<
-  "disconnected" | "pending" | "active" | "expired" | "revoked",
-  { dot: string; label: string }
-> = {
-  active: { dot: "bg-emerald-500", label: "Active" },
-  pending: { dot: "bg-amber-500", label: "Pending" },
-  expired: { dot: "bg-red-500", label: "Expired" },
-  revoked: { dot: "bg-red-500", label: "Revoked" },
-  disconnected: { dot: "bg-sent-muted-fg/50", label: "Not connected" },
+type Status = "disconnected" | "pending" | "active" | "expired" | "revoked";
+
+const STATUS: Record<Status, { dot: string; label: string; action: string }> = {
+  active: { dot: "bg-sent-ok", label: "Connected", action: "Reconnect" },
+  pending: {
+    dot: "bg-sent-wait",
+    label: "Not finished",
+    action: "Finish Connecting",
+  },
+  expired: { dot: "bg-sent-danger", label: "Expired", action: "Reconnect" },
+  revoked: {
+    dot: "bg-sent-danger",
+    label: "Access removed",
+    action: "Reconnect",
+  },
+  disconnected: {
+    dot: "bg-sent-line-strong",
+    label: "Not connected",
+    action: "Connect",
+  },
 };
 
 export function IntegrationCard(props: {
   toolkit: "googlecalendar" | "gmail";
   title: string;
-  scopeBadge: string;
   description: string;
   configured: boolean;
-  status: "disconnected" | "pending" | "active" | "expired" | "revoked";
-  connectedAt: string | null;
+  status: Status;
+  /** When it was connected, in the owner's time zone. */
+  since: string | null;
 }) {
+  const { toolkit, title, description, configured, status, since } = props;
   const router = useRouter();
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState<"connecting" | "disconnecting" | null>(null);
+  const [confirming, setConfirming] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const { dot, label, action } = STATUS[status];
+
+  const post = (path: "connect" | "disconnect") =>
+    fetch(`/api/integrations/${path}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ toolkit }),
+    }).catch(() => null);
 
   async function connect() {
-    setBusy(true);
-    setError(null);
-    try {
-      const res = await fetch("/api/integrations/connect", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ toolkit: props.toolkit }),
-      });
-      const data = (await res.json()) as {
-        redirectUrl?: string;
-        error?: string;
-      };
-      if (!res.ok || !data.redirectUrl) {
-        setError(data.error ?? "Could not start connection.");
-        setBusy(false);
-        return;
-      }
-      window.location.href = data.redirectUrl;
-    } catch {
-      setError("Network error while starting connection.");
-      setBusy(false);
+    setBusy("connecting");
+    setProblem(null);
+    const response = await post("connect");
+    const data = (await response?.json().catch(() => null)) as {
+      redirectUrl?: string;
+    } | null;
+    if (response?.ok && data?.redirectUrl) {
+      window.location.assign(data.redirectUrl);
+      return;
     }
+    setBusy(null);
+    setProblem(`Couldn’t open ${title}. Wait a moment, then try again.`);
   }
 
   async function disconnect() {
-    setBusy(true);
-    setError(null);
-    try {
-      const res = await fetch("/api/integrations/disconnect", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ toolkit: props.toolkit }),
-      });
-      if (!res.ok) {
-        setError("Could not disconnect right now.");
-        setBusy(false);
-        return;
-      }
-      router.refresh();
-    } catch {
-      setError("Network error while disconnecting.");
-    } finally {
-      setBusy(false);
+    setBusy("disconnecting");
+    setProblem(null);
+    const response = await post("disconnect");
+    setBusy(null);
+    if (!response?.ok) {
+      setProblem(`${title} is still connected. Try again.`);
+      return;
     }
+    setConfirming(false);
+    router.refresh();
   }
 
-  const isConnected = props.status === "active";
-  const badge = STATUS_STYLE[props.status];
-
   return (
-    <article className="rounded-xl border border-sent-border bg-sent-card p-5 transition-colors hover:border-sent-line-strong">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0 flex-1 space-y-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <h2 className="text-base font-medium text-sent-fg">
-              {props.title}
-            </h2>
-            <span className="rounded-full border border-sent-border bg-sent-muted px-2 py-0.5 font-mono text-[10px] tracking-wide text-sent-muted-fg uppercase">
-              {props.scopeBadge}
-            </span>
-          </div>
-          <p className="text-sm leading-relaxed text-pretty text-sent-muted-fg">
-            {props.description}
-          </p>
-        </div>
-
-        <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-sent-border bg-sent-bg px-2.5 py-1 font-mono text-[11px] text-sent-fg">
-          <span
-            aria-hidden="true"
-            className={`size-1.5 rounded-full ${badge.dot}`}
-          />
-          {badge.label}
-        </span>
+    <article className="space-y-3">
+      <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+        <h2 translate="no" className="text-lg font-semibold text-sent-fg">
+          {title}
+        </h2>
+        <p className="flex items-center gap-2 text-sm text-sent-muted-fg">
+          <span aria-hidden="true" className={`size-2 rounded-full ${dot}`} />
+          {label}
+        </p>
       </div>
-
-      {props.connectedAt && isConnected && (
-        <p className="mt-3 font-mono text-[11px] text-sent-muted-fg tabular-nums">
-          Connected{" "}
-          {new Date(props.connectedAt).toLocaleString(undefined, {
-            month: "short",
-            day: "numeric",
-            hour: "numeric",
-            minute: "2-digit",
-          })}
+      <p className="max-w-prose text-base leading-relaxed text-pretty text-sent-muted-fg">
+        {description}
+      </p>
+      {since && status === "active" && (
+        <p className="text-sm text-sent-muted-fg tabular-nums">
+          Connected {since}
         </p>
       )}
+      {problem && <FormError>{problem}</FormError>}
 
-      {error && (
-        <p role="alert" className="mt-3 text-xs text-red-600 dark:text-red-400">
-          {error}
+      {!configured ? (
+        <p className="text-sm text-sent-muted-fg">
+          This site isn’t set up for {title} yet.
         </p>
-      )}
-
-      <div className="mt-4 flex flex-wrap items-center gap-2">
-        {props.configured ? (
-          <>
+      ) : confirming ? (
+        <div role="group" aria-label={`Disconnect ${title}?`} className="pt-1">
+          <p className="mb-3 text-sm font-medium text-sent-fg">
+            Your assistant loses access to {title} right away.
+          </p>
+          <div className="flex flex-wrap gap-2.5">
             <button
               type="button"
-              disabled={busy}
-              onClick={connect}
-              className="rounded-lg bg-sent-accent px-3.5 py-1.5 text-sm font-medium text-sent-accent-fg transition-opacity hover:opacity-90 disabled:opacity-50"
+              disabled={busy !== null}
+              onClick={() => void disconnect()}
+              className="btn btn-danger"
             >
-              {busy
-                ? "Working…"
-                : isConnected
-                  ? "Reconnect"
-                  : props.status === "pending"
-                    ? "Continue connect"
-                    : "Connect"}
+              {busy ? "Disconnecting…" : `Disconnect ${title}`}
             </button>
-            {props.status !== "disconnected" && (
-              <button
-                type="button"
-                disabled={busy}
-                onClick={disconnect}
-                className="rounded-lg border border-sent-line-strong bg-sent-bg px-3.5 py-1.5 text-sm font-medium text-sent-fg transition-colors hover:border-sent-fg disabled:opacity-50"
-              >
-                Disconnect
-              </button>
-            )}
-          </>
-        ) : (
-          <p className="text-xs text-sent-muted-fg">
-            Not enabled on this environment yet.
-          </p>
-        )}
-      </div>
+            <button
+              type="button"
+              disabled={busy !== null}
+              onClick={() => setConfirming(false)}
+              className="btn"
+            >
+              Keep It Connected
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="flex flex-wrap gap-2.5 pt-1">
+          <button
+            type="button"
+            disabled={busy !== null}
+            onClick={() => void connect()}
+            className={status === "active" ? "btn" : "btn btn-primary"}
+          >
+            {busy === "connecting" ? "Opening Google…" : action}
+          </button>
+          {status !== "disconnected" && (
+            <button
+              type="button"
+              disabled={busy !== null}
+              onClick={() => setConfirming(true)}
+              className="btn"
+            >
+              Disconnect
+            </button>
+          )}
+        </div>
+      )}
     </article>
   );
 }

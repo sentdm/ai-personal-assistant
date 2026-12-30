@@ -1,38 +1,29 @@
 import { Suspense } from "react";
+import type { Metadata } from "next";
 import { io } from "next/cache";
 import { headers } from "next/headers";
+import { FormPage } from "@/components/form-page";
+import { AccountsOff, Loading } from "@/components/notice";
 import { resolveWebAccount } from "@/lib/auth/session";
-import { getApp } from "@/lib/server";
+import { appIfReady } from "@/lib/server";
 import { SignUpFlow } from "./sign-up-flow";
 
-async function SignUpBody() {
+export const metadata: Metadata = { title: "Get Your Number" };
+
+async function SignUp() {
   await io();
-  const requestHeaders = await headers();
-  let signedInName: string | undefined;
-  try {
-    const app = getApp();
-    const account = await resolveWebAccount(app.db, requestHeaders, app.now());
-    signedInName = account?.name;
-  } catch {
-    // Allow form to render even before all env vars exist.
-  }
-  return <SignUpFlow signedInName={signedInName} />;
+  const app = appIfReady();
+  if (!app) return <AccountsOff heading="h1" />;
+  const account = await resolveWebAccount(app.db, await headers(), app.now());
+  return <SignUpFlow signedInName={account?.name} />;
 }
 
 export default function SignUpPage() {
   return (
-    <main className="relative flex flex-1 flex-col items-center justify-center px-5 py-12 sm:px-8">
-      <div
-        aria-hidden="true"
-        className="sent-dots pointer-events-none absolute inset-0 [mask-image:radial-gradient(ellipse_60%_60%_at_50%_30%,black_10%,transparent_100%)] opacity-45"
-      />
-      <div className="relative w-full max-w-lg space-y-6 rounded-2xl border border-sent-border bg-sent-card p-6 sm:p-8">
-        <Suspense
-          fallback={<p className="text-sm text-sent-muted-fg">Loading…</p>}
-        >
-          <SignUpBody />
-        </Suspense>
-      </div>
-    </main>
+    <FormPage>
+      <Suspense fallback={<Loading />}>
+        <SignUp />
+      </Suspense>
+    </FormPage>
   );
 }

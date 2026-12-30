@@ -10,13 +10,15 @@ claude "Read AGENTS.md and prompts/starter-to-product.md. Help me customize this
 
 ## Customization Prompt
 
-Before editing code, gather my product requirements across these five areas:
+Before editing code, gather my product requirements across these seven areas:
 
 1. **Assistant role & domain tools:** Ask what domain tools my assistant needs (for example, CRM lookup, order status, booking, or support triage) and which actions require human approval before executing.
 2. **Persona & skills (`config/agent-v1/`):** Update `config/agent-v1/goal.md` and skill files so every offered tool is documented and conditional markers (`<!-- if tool_name -->` / `<!-- unless tool_name -->`) stay valid under `tests/agent/definition.test.ts`.
 3. **Providers & graceful degradation (`src/lib/providers/`, `src/lib/env.ts`):** Gate any new third-party APIs behind environment variables in `src/lib/env.ts` and `.env.example`, and hide tools automatically when optional credentials are unset.
 4. **Compliance & channels:** Confirm how user consent is recorded during `/signup`, how opt-outs mirror to Sent (`PATCH /v3/contacts/{id}`), and whether SMS-only or multi-channel fallback (SMS/WhatsApp/RCS) is needed.
-5. **Production deployment:** Configure managed Postgres (with the restricted `instinct_app` RLS role), Better Auth over HTTPS, `APP_BASE_URL`, `CRON_SECRET`, and a KMS-backed `CREDENTIAL_ENCRYPTION_KEY`. Then fill the pool of Sender Profiles with `scripts/phase4/README.md`.
+5. **Phone calls:** Ask whether numbers should take calls, which cost money by the minute. If so, keep the texted code that unlocks the tools (`src/lib/calls.ts`). If not, remove `voice` from `MODELS` in `src/lib/provisioning/agent-definition.ts`.
+6. **Name and look:** Change `src/components/site.ts`, the colors in `src/app/globals.css`, the icons and `src/app/opengraph-image.png`.
+7. **Production deployment:** On Vercel, the Deploy button sets up most of this. Elsewhere, configure managed Postgres (with the restricted `instinct_app` RLS role), Better Auth over HTTPS, `APP_BASE_URL`, `CRON_SECRET`, and a KMS-backed `CREDENTIAL_ENCRYPTION_KEY`. Run the worker every minute. Then fill the pool of Sender Profiles with `scripts/phase4/README.md`.
 
 ## Non-Negotiable Invariants to Preserve
 

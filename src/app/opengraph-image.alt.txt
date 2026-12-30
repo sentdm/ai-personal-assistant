@@ -1,0 +1,1 @@
+A text conversation: the owner asks to move dinner and invite Alex, and the assistant asks for a code before it sends the invite.

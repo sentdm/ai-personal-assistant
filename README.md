@@ -1,81 +1,127 @@
 # AI Personal Assistant (Sent Example)
 
-A multi-tenant personal assistant reached by SMS and voice, built on [Sent Agents](https://docs.sent.dm), Next.js, and Postgres with Row-Level Security, an isolated MCP tool broker, and human-in-the-loop approvals.
+An assistant with its own phone number. Each person who signs up gets a number they can text or call. It keeps their calendar and reminders, looks things up, and asks before it contacts anyone else. Built with [Sent Agents](https://docs.sent.dm), Next.js App Router and Postgres.
+
+[**Try the live demo**](https://ai-personal-assistant-sent.vercel.app) · no account or phone needed
+
+[![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Fsentdm%2Fai-personal-assistant&project-name=ai-personal-assistant&repository-name=ai-personal-assistant&env=BETTER_AUTH_SECRET%2CCREDENTIAL_ENCRYPTION_KEY%2CCRON_SECRET&envDescription=Three%20different%20random%20secrets.%20Make%20each%20one%20with%3A%20openssl%20rand%20-base64%2032&envLink=https%3A%2F%2Fgithub.com%2Fsentdm%2Fai-personal-assistant%23deploy-your-own&stores=%5B%7B%22type%22%3A%22integration%22%2C%22integrationSlug%22%3A%22neon%22%2C%22productSlug%22%3A%22neon%22%2C%22protocol%22%3A%22storage%22%7D%5D&demo-title=AI%20Personal%20Assistant&demo-description=Text%20it%20or%20call%20it.%20It%20keeps%20your%20calendar%20and%20reminders%2C%20looks%20things%20up%2C%20and%20asks%20you%20before%20it%20contacts%20anyone%20else.&demo-url=https%3A%2F%2Fai-personal-assistant-sent.vercel.app&demo-image=https%3A%2F%2Fai-personal-assistant-sent.vercel.app%2Fopengraph-image.png)
 
 [![CI](https://github.com/sentdm/ai-personal-assistant/actions/workflows/ci.yml/badge.svg)](https://github.com/sentdm/ai-personal-assistant/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Node.js 22+](https://img.shields.io/badge/Node.js-22%2B-339933.svg)](https://nodejs.org/)
 
-Each user signs up for a dedicated phone number, texts their assistant to manage calendar events, reminders, memory, web research, PDFs, and send-only email, and approves any external action before it runs.
+[![The demo: Maya asks to move dinner to 8 and invite Alex, and the assistant asks for a code before it sends the invite](./assets/hero.png)](https://ai-personal-assistant-sent.vercel.app)
+
+<details>
+<summary><b>More screenshots:</b> a phone call, a stranger's text, the home page</summary>
+
+|                                                                                                      |                                                                                 |
+| ---------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| ![On a call, the assistant asks Maya to text a code before it opens her calendar](./assets/call.png) | ![A stranger asks what Maya is doing and learns nothing](./assets/stranger.png) |
+
+![The home page, with a sample conversation and links to the demo](./assets/home.png)
+
+</details>
 
 **Try Sent in 2 min:** [Dashboard Playground](https://app.sent.dm) · **Docs:** [docs.sent.dm](https://docs.sent.dm)
 
-![AI Personal Assistant overview](./assets/hero.png)
-
 ## Why this example
 
-Building a multi-tenant AI assistant over messaging requires more than forwarding prompts to an LLM: you need strict tenant isolation across Postgres rows and MCP tool tokens, raw-body Svix webhook verification, stranger-message lockouts so non-owners cannot query private data, a separate Sent identity per user, and durable approval flows that never let a model approve its own writes. This example wires those pieces end to end on Sent API v3 and Sent Agents so you can run the full stack offline locally and inspect every boundary before going live.
+An assistant that can read your calendar and send email needs more than a prompt. Sent tells a tool which agent called it, never which person. Caller ID can be faked, a stranger can text the number, and a model can be talked into things. This example puts a check at each of those points, and you can run all of it on your own machine before you connect a real number.
 
 ## What you get
 
-- **One Sender Profile, number, and agent per user:** Signup takes a ready-made profile from a pool and sets up an agent on it with that profile's own key. Every profile inherits your organization's brand, billing, and approved 10DLC campaign. Setup can resume, the `$10` monthly spend cap is read back before going live, and a departed user's profile is deleted after a day. [Why it's built this way](./docs/one-profile-per-user.md).
-- **Isolated MCP tool broker (`/api/mcp`):** Authenticates each agent from a per-agent token (never from model arguments), enforces owner checks with post-stranger cooldowns, wraps external text in `<untrusted>` tags, and deduplicates retried writes.
-- **Verified v2 (Svix) webhooks (`/api/webhooks/sent/[agentId]`):** Reads raw request bytes, verifies `webhook-id`, `webhook-timestamp` (5-minute skew window), and space-separated `v1,{base64}` rotation signatures with `timingSafeEqual`, deduplicates retries on `webhook-id` inside a Postgres transaction, and drains follow-up jobs asynchronously.
-- **Human-in-the-loop approvals:** Risky external actions (sending email, calendar invites, cancellations) wait for either an owner reply code (`YES <code>`) or confirmation on the signed-in `/approvals` page.
-- **Agents that recover:** Sent pauses an agent at its spend cap and a new month doesn't start it again, so a job resumes it once Sent allows that. When Sent ends the owner's conversation, the app opens a new one, unless they opted out. `STOP` and `START` are recorded against their consent, and any other stopped agent raises an alert.
-- **Upgrades for agents that already run:** `npm run agents:upgrade` puts a new goal, skills, model, and tools on a few agents first, then the rest, and can roll back.
-- **Zero-key offline demo (`npm run demo`):** Boots the real Next.js server, background worker, disposable local Postgres, and a local Sent stub over HTTP with fictional users (`+12125550101`, `+13125550102`)—no Sent API key or credits required.
+- **Texts and calls on one number.** Every agent answers both by default. On a call, its tools stay locked until the owner texts a code. [How calls work](#phone-calls).
+- **One Sender Profile, number and agent per user.** Signup takes a ready-made profile from a pool and sets up an agent with that profile's own key. All profiles share your organization's brand, billing and approved 10DLC campaign. [Why it's built this way](./docs/one-profile-per-user.md).
+- **Approval before anything leaves.** Emails, invites and cancellations wait for a texted code (`YES <code>`) or a tap on the signed-in `/approvals` page. The model can't approve its own request.
+- **Separate data for each user.** Postgres Row-Level Security hides other users' rows, and each agent has its own tool token. A text from a stranger locks the tools for 5 minutes.
+- **Verified webhooks.** The receiver checks Sent's v2 (Svix) signature over the raw bytes, refuses anything more than 5 minutes old, and stores each `webhook-id` once.
+- **Agents that recover.** Sent pauses an agent at its `$10` monthly cap, and a job resumes it once Sent allows that. `STOP` and `START` are recorded against the owner's consent.
+- **Upgrades in stages.** `npm run agents:upgrade` gives running agents a new goal, skills, model, tools or phone calls, a few agents first. It can roll back.
+- **A demo without keys.** The website's demo runs the app's own policy and approval code on made-up data. `npm run demo` runs the whole app against a local stand-in for Sent.
+
+## Deploy your own
+
+The button above copies this repository to your GitHub account, adds a [Neon](https://vercel.com/marketplace/neon) Postgres database and asks for three secrets. Make a different one for each:
+
+```bash
+openssl rand -base64 32   # BETTER_AUTH_SECRET
+openssl rand -base64 32   # CREDENTIAL_ENCRYPTION_KEY (keep a copy somewhere safe)
+openssl rand -base64 32   # CRON_SECRET
+```
+
+Each production build then brings the database up to date and gives the app a login that Row-Level Security applies to. Previews leave the database alone. The demo and accounts work right away. Phone numbers need a Sent account: see [Going live](#going-live-fill-the-pool).
+
+**On Vercel's Hobby plan,** cron jobs run once a day, so that is what [`vercel.json`](./vercel.json) asks for. Texts and approvals don't wait for it, but reminders, retries and new phone numbers do. Before real people use it, do one of these:
+
+- On Pro, change the schedule to `* * * * *`.
+- On Hobby, have another scheduler call the worker every minute:
+
+  ```bash
+  curl -H "Authorization: Bearer $CRON_SECRET" https://<your-app>/api/cron/worker
+  ```
+
+A worker that runs every minute also keeps the database awake all month, so check your Neon plan's compute hours. Vercel's Hobby plan is for personal, non-commercial use.
 
 ## Quick start
 
-Requires **Node.js 22.12+** and **Postgres 16 or 17** binaries locally (tests and local demo runs start and tear down a disposable Postgres instance automatically; if `initdb` is not on your `PATH`, set `PG_BIN` to your Postgres `bin` directory).
+You need **Node.js 22.12+** and the **Postgres 16 or 17** programs. Tests and local runs start and remove their own database. If `initdb` isn't on your `PATH`, set `PG_BIN` to your Postgres `bin` directory.
 
 ```bash
 git clone https://github.com/sentdm/ai-personal-assistant.git && cd ai-personal-assistant
 npm install
-npm run demo          # zero-key end-to-end HTTP run against a local Sent stub
+npm run demo          # the real app and worker against a local stand-in for Sent, no keys
 ```
 
-**Run diagnostics:**
+**What you should see:** seven green checks. They cover linking an owner, keeping two users' memories apart, an email that waits for approval, a locked-out stranger, a reminder that fires, a website signup that gets a number, and zero failed jobs.
+
+**Check your setup:**
 
 ```bash
 cp .env.example .env.local
-npm run doctor        # validates env schema, Node version, and local Postgres
+npm run doctor        # settings, Node version and local Postgres
 ```
 
-**Chat locally with Claude playing the assistant:**
-
-Add `ANTHROPIC_API_KEY` to `.env.local` (Sent keys are ignored by the local stub):
+**Chat with it:** add `ANTHROPIC_API_KEY` to `.env.local`, so Claude can play the assistant. No Sent key is used.
 
 ```bash
-npm run local
+npm run local                    # also prints the website's address
+npm run chat -- --as maya        # in a second terminal
 ```
 
-In a second terminal:
+Use `--as sam` for a second user, or `--as stranger` to text Maya's assistant from an unknown number (`+14155550103`) and see it refuse.
 
-```bash
-npm run chat -- --as maya
-```
+## Phone calls
 
-Use `--as sam` for a second isolated tenant, or `--as stranger` to text Maya's assistant from an unknown fictional phone (`+14155550103`) and observe the owner-check refusal and 5-minute tool cooldown.
+Signup turns calls on by itself, in a job of its own, so texts work while Sent sets up the line. Sent says that calls follow within about an hour. The account page tells the user when the number takes them.
 
-**What you should see:** `npm run demo` prints green checkmarks confirming owner linking, cross-tenant memory isolation, approval-gated email send, stranger lockout, scheduled reminder wake, and zero failed jobs.
+Caller ID can be faked, and Sent doesn't tell a tool whether the request came from a call. So during a call:
+
+1. Every tool is locked. The assistant reads out a code and asks the caller to text `YES <code>` to the same number.
+2. The text has to come from the owner's phone. Saying the code doesn't count.
+3. When the call ends, the code stops working. If the owner answers `NO`, the tools stay locked until the call is over.
+
+A call from any other number never gets the tools, and they stay locked for texts too until that call ends. Calls end after 15 minutes, are billed by the minute and count toward the agent's `$10` monthly cap.
+
+**What this doesn't cover:** Sent gives the model the recent conversation at the start of a call. Only the instructions in [`config/agent-v1/`](./config/agent-v1/) keep it from repeating that before the code arrives. Sent also hasn't connected a real call to this app yet. We set up and removed the voice line live on 2026-12-30, and tested the rest against the local stand-in.
+
+To take texts only, remove `voice` from `MODELS` in `src/lib/provisioning/agent-definition.ts` and the "Phone calls" section from `config/agent-v1/goal.md`.
 
 ## Local webhook setup
 
-_(Not required for `npm run demo` or `npm run local`; required when connecting a live Sent account.)_
+You only need this to connect a real Sent account. `npm run demo` and `npm run local` don't use it.
 
-Sent rejects `localhost`, loopback, and private IP webhook URLs. To receive signed v2 webhook events locally:
+Sent refuses `localhost` and private addresses, so give your machine a public one:
 
-1. Expose port `3000` over HTTPS:
+1. Open a tunnel to port `3000`:
 
    ```bash
    ngrok http 3000
    # or: cloudflared tunnel --url http://localhost:3000
    ```
 
-2. Set `APP_BASE_URL=https://<your-tunnel-host>` in `.env.local`. When an agent is provisioned, `src/lib/provisioning/` registers a per-agent webhook at `https://<your-tunnel-host>/api/webhooks/sent/<agentId>` and stores the once-only signing secret encrypted in Postgres.
-3. For manual testing against a dashboard webhook created at **Sent Dashboard → Webhooks → Add Webhook** (`https://app.sent.dm`), copy the signing secret into `SENT_DM_WEBHOOK_SECRET` and fire a signed test event without sending a live message:
+2. Set `APP_BASE_URL=https://<your-tunnel-host>` in `.env.local`. Setting up an agent then registers its webhook at `/api/webhooks/sent/<agentId>` and stores the signing secret encrypted. Sent shows that secret once.
+3. To test a webhook you made in the [dashboard](https://app.sent.dm) (**Webhooks → Add Webhook**), put its signing secret in `SENT_DM_WEBHOOK_SECRET` and ask Sent for a signed test event. No message goes out:
 
    ```bash
    curl -X POST https://api.sent.dm/v3/webhooks/<YOUR_WEBHOOK_ID>/test \
@@ -86,18 +132,19 @@ Sent rejects `localhost`, loopback, and private IP webhook URLs. To receive sign
 
 ## How this example uses Sent
 
-All Sent API v3 calls, idempotency enforcement, resource guards, and v2 webhook signature verification are isolated under `src/lib/sent/`:
+All Sent API v3 calls and webhook checks live in [`src/lib/sent/`](./src/lib/sent/).
 
-| Sent Capability                                                                                                  | What this example does                                                                                                                                                                                                                                    | Code                                                                                    | Docs / Try It                                                                                |
-| ---------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
-| Sent v3 REST Client (`POST /v3/messages`, `/v3/agents/*`, `/v3/channels`, `/v3/webhooks`)                        | Typed wrapper with `SENT_SANDBOX_MODE` boolean default on `POST /v3/messages`, `SENT_LIVE_CALLS_ENABLED` safety gate, and structured error/request ID surfacing                                                                                           | `src/lib/sent/client.ts`, `src/lib/sent/schemas.ts`, `src/lib/sent/errors.ts`           | [API Reference](https://docs.sent.dm/start) · [Playground](https://app.sent.dm)              |
-| Idempotency & Transport Guard                                                                                    | Enforces `^[A-Za-z0-9_-]{1,255}$` on every `POST`/`PUT`/`PATCH`, blocks redirects, flags `CONFLICT_001` as `outcomeUnknown`, refuses agents and numbers you list as protected, and allows a Sender Profile to be deleted only when it is named in advance | `src/lib/sent/transport.ts`, `src/lib/sent/guard.ts`                                    | [Idempotency](https://docs.sent.dm/reference/api/idempotency)                                |
-| Webhooks v2 (Svix HMAC-SHA256)                                                                                   | Captures raw bytes before JSON parsing, verifies multiple space-separated `v1,{base64}` rotation signatures with `timingSafeEqual`, and rejects >5 min timestamp skew                                                                                     | `src/lib/sent/webhooks.ts`, `src/lib/sent/webhook-handler.ts`                           | [Webhook Setup](https://docs.sent.dm/start/webhooks/getting-started)                         |
-| Agent Event Processing & Deduplication                                                                           | Resolves per-agent encrypted secrets, deduplicates retries on `webhook-id` in Postgres, enforces stranger lockouts, settles reply-code approvals, and records `STOP` and `START`                                                                          | `src/lib/webhooks/agent-events.ts`, `src/app/api/webhooks/sent/[agentId]/route.ts`      | [Webhooks](https://docs.sent.dm/start/webhooks)                                              |
-| Sender Profiles & 10DLC (`POST /v3/sender-profiles`)                                                             | Creates profiles that inherit the organization's brand, billing, and campaign, recovers from lost answers, stores each once-only profile key encrypted, and deletes a departed user's profile after a day                                                 | `scripts/phase4/`, `src/lib/provisioning/profile-pool.ts`, `src/lib/profile-clients.ts` | [Sender Profiles API](https://docs.sent.dm/start/advanced/sender-profiles-api)               |
-| Multi-Tenant Provisioning & Teardown                                                                             | Creates each agent from your organization's template with this repo's goal and skills, registers and grants the MCP server, reads back the `$10` spend cap, sets up the webhook, and tears it all down again                                              | `src/lib/provisioning/`                                                                 | [Multi-Tenant Architectures](https://docs.sent.dm/start/advanced/multi-tenant-architectures) |
-| Agent Upkeep (`GET /v3/agents/{id}/guardrails`, `POST /v3/agents/{id}/resume`, `POST /v3/agents/{id}/instances`) | Resumes an agent after a spend-cap pause, reopens the owner's ended conversation before a reminder, and alerts an operator about any other agent that isn't live                                                                                          | `src/lib/agent-health.ts`, `src/lib/owner-conversation.ts`, `src/lib/consent.ts`        | [API Reference](https://docs.sent.dm/start)                                                  |
-| Agent Upgrades (`PATCH /v3/agents/{id}/draft`, `POST /v3/agents/{id}/deploy`)                                    | Puts goal, skills, model, and tools into one draft, reads it back, deploys it to a few agents first, and rolls back to the version each agent ran before                                                                                                  | `src/lib/provisioning/upgrades.ts`, `scripts/phase4/upgrade.ts`                         | [Upgrade guide](./scripts/phase4/README.md#upgrade-agents-that-already-run)                  |
+| Sent feature              | What this example does                                                                                                  | Code                                                      | Docs                                                                                  |
+| ------------------------- | ----------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| API v3                    | One typed client. It sends `"sandbox": true` on messages by default and refuses live agent calls until you allow them   | `src/lib/sent/client.ts`, `schemas.ts`, `errors.ts`       | [API](https://docs.sent.dm/start) · [Playground](https://app.sent.dm)                 |
+| Idempotency               | Every write needs a valid key. Nothing is retried blindly, and `CONFLICT_001` counts as "outcome unknown"               | `src/lib/sent/transport.ts`, `guard.ts`                   | [Idempotency](https://docs.sent.dm/reference/api/idempotency)                         |
+| Webhooks v2 (Svix)        | Verifies raw bytes, several signatures at once during rotation, and a 5-minute window                                   | `src/lib/sent/webhooks.ts`, `webhook-handler.ts`          | [Webhook setup](https://docs.sent.dm/start/webhooks/getting-started)                  |
+| Agent events              | Stores each event once, then settles approvals, locks out strangers, and records `STOP`, `START` and calls              | `src/lib/webhooks/agent-events.ts`                        | [Webhooks](https://docs.sent.dm/start/webhooks)                                       |
+| Sender Profiles and 10DLC | Creates profiles that share your campaign, stores each key encrypted, and deletes a departed user's profile after a day | `scripts/phase4/`, `src/lib/provisioning/profile-pool.ts` | [Sender Profiles API](https://docs.sent.dm/start/advanced/sender-profiles-api)        |
+| Agents                    | Creates one from your template, adds this repo's goal, skills and tools, and checks the `$10` cap before it goes live   | `src/lib/provisioning/provisioner.ts`                     | [Multi-tenant setups](https://docs.sent.dm/start/advanced/multi-tenant-architectures) |
+| Phone calls               | Sends the number's calls to the user's agent, and locks the tools until the owner confirms the call                     | `src/lib/provisioning/voice.ts`, `src/lib/calls.ts`       | [API](https://docs.sent.dm/start)                                                     |
+| Upkeep                    | Resumes an agent after a cap pause, reopens an ended conversation, and alerts you about any other agent that isn't live | `src/lib/agent-health.ts`, `owner-conversation.ts`        | [API](https://docs.sent.dm/start)                                                     |
+| Agent versions            | Puts a release in one draft, reads it back, deploys it to a few agents first, and can roll back                         | `src/lib/provisioning/upgrades.ts`                        | [Upgrade guide](./scripts/phase4/README.md#upgrade-agents-that-already-run)           |
 
 ## Going live: fill the pool
 
@@ -112,13 +159,15 @@ Signup needs a Sender Profile that is ready to use. You create those ahead of ti
    npm run profiles:fill -- --count 1 --live      # orders one real phone number
    ```
 
-A number can take hours to arrive. You don't have to wait for it: the deployed server's cron job (`/api/cron/worker`) checks 10 waiting profiles a minute, each with its own key, and gives a profile to signup once its number works.
+4. On the server, set `SENT_AGENT_TEMPLATE_ID` and `SENT_LIVE_CALLS_ENABLED=true`, and run the worker [every minute](#deploy-your-own).
+
+A number can take hours to arrive, and you don't have to wait for it. Each run of the worker (`/api/cron/worker`) checks up to 10 waiting profiles, each with its own key, and signup can use one as soon as its number works.
 
 A campaign takes 49 numbers, counting one per profile plus any your organization holds. When the pool is empty, signup puts people on a waitlist. The full steps are in [`scripts/phase4/README.md`](./scripts/phase4/README.md).
 
 ### Change agents that already run
 
-Signup reads `config/agent-v1/` once per agent. After you change it, deploy the server, then run this from the same commit:
+Signup reads `config/agent-v1/` once per agent. After you change it, deploy the server, then run this from the same commit. It also turns on phone calls for agents from before they existed:
 
 ```bash
 npm run agents:upgrade -- --tag <new-tag>                     # counts, changes nothing
@@ -132,51 +181,46 @@ It has run only against the local stub so far, so start with `--canary 1` and te
 
 ## Sandbox mode and live Sent Agents
 
-- **Default sandbox for messaging (`SENT_SANDBOX_MODE=true`):** `sent.messages.send()` passes JSON boolean `"sandbox": true` (never the string `"true"`, a header, or a query parameter) by default so `POST /v3/messages` validates auth and schema and returns a simulated `202 QUEUED` response (`X-Sandbox: true`) without delivering messages or spending credits. Note that sandbox `POST /v3/messages` skips template lookup—a passing sandbox send does not prove a template slug is approved.
-- **Three always-live endpoints:** The following endpoints ignore `"sandbox": true` and always execute live against real Sent resources:
-  1. `DELETE /v3/webhooks/{id}`
-  2. `DELETE /v3/sender-profiles/{id}`
-  3. `POST /v3/channels/whatsapp`
-- **Sent Agents live switch (`SENT_LIVE_CALLS_ENABLED=false`):** Sent Agents endpoints (`/v3/agents/*`) reject `"sandbox": true` with HTTP `400` and execute live. Until you set `SENT_LIVE_CALLS_ENABLED=true`, `SentClient` refuses non-loopback requests so accidental runs cannot provision agents or incur spend.
-- **Brand-new account vs. live traffic:** A new Sent account can test immediately with `"sandbox": true` and the Dashboard Playground's 6 pre-built OTP/verification templates (500 sends/day) without KYC. Live custom messaging and Sent Agents require KYC, US 10DLC or toll-free verification, WhatsApp Business Account setup (if using WhatsApp), and approved custom templates.
+- **Messages are sandboxed by default.** With `SENT_SANDBOX_MODE=true`, `POST /v3/messages` carries the JSON boolean `"sandbox": true`. Sent checks the request and answers `202 QUEUED` without sending or charging. It doesn't look the template up, so a passing test doesn't prove that a template is approved.
+- **Three endpoints ignore sandbox mode and always run live:** `DELETE /v3/webhooks/{id}`, `DELETE /v3/sender-profiles/{id}` and `POST /v3/channels/whatsapp`.
+- **Agents have no sandbox.** `/v3/agents/*` answers `400` to `"sandbox": true`. The client refuses to call the real Sent until you set `SENT_LIVE_CALLS_ENABLED=true`.
+- **A new Sent account can test at once** with sandbox mode and the Playground's six ready-made verification templates (500 sends a day). Live agents and your own messages need KYC and a verified US number first.
 
 ## Configuration
 
-See [`.env.example`](./.env.example) for every variable and how to generate secrets. Create API keys (`sk_test_*` for testing, `sk_live_*` for production) at [`https://app.sent.dm`](https://app.sent.dm). Never prefix server credentials with `NEXT_PUBLIC_`, `VITE_`, or `EXPO_PUBLIC_`.
+[`.env.example`](./.env.example) explains every variable. Create API keys at [app.sent.dm](https://app.sent.dm). All of them stay on the server, so never add a `NEXT_PUBLIC_` prefix.
 
-| Variable                                                     | Required                          | Purpose                                                                                                                                                                        |
-| ------------------------------------------------------------ | --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `SENT_DM_API_KEY`                                            | Live scripts, `doctor`            | A test Sender Profile's API key (`sk_test_*` for dev/sandbox, `sk_live_*` for production). The app doesn't use it: each user's own profile key is stored encrypted in Postgres |
-| `SENT_AGENT_TEMPLATE_ID`                                     | Live signup                       | The organization's agent template that new agents start from. Signup answers `503` until it is set                                                                             |
-| `SENT_SANDBOX_MODE`                                          | No (default `true`)               | Sends JSON boolean `"sandbox": true` on `POST /v3/messages`                                                                                                                    |
-| `SENT_LIVE_CALLS_ENABLED`                                    | No (default `false`)              | Safety gate blocking non-loopback Sent calls until explicitly enabled                                                                                                          |
-| `SENT_PROFILE_ID`                                            | Live scripts                      | UUID of the test Sender Profile that `SENT_DM_API_KEY` belongs to                                                                                                              |
-| `SENT_DM_WEBHOOK_SECRET`                                     | Optional                          | Sent v2 webhook signing secret for standalone verification/testing (provisioned agents store per-agent secrets encrypted in Postgres)                                          |
-| `SENT_ORG_API_KEY`, `SENT_CAMPAIGN_ID`                       | Pool scripts, never on the server | Organization key with the `admin` role, and Sent's UUID for the 10DLC campaign every profile inherits                                                                          |
-| `SENT_PROTECTED_AGENT_IDS`, `SENT_PROTECTED_NUMBERS`         | Optional                          | Comma-separated UUIDs / E.164 numbers that `SentClient` and the pool will never touch                                                                                          |
-| `APP_BASE_URL`                                               | Live / Webhooks                   | Public HTTPS origin (`ngrok` URL locally or production domain)                                                                                                                 |
-| `DATABASE_URL`, `DATABASE_MIGRATION_URL`                     | Deployed / `npm run dev`          | Postgres 16+ URLs (`DATABASE_URL` must use a non-superuser role subject to RLS); omitted in `npm run demo` and `npm test`                                                      |
-| `CREDENTIAL_ENCRYPTION_KEY`, `CREDENTIAL_ENCRYPTION_KEY_ID`  | Deployed / `npm run dev`          | 32-byte base64 AES-256-GCM key (`openssl rand -base64 32`) and key label for encrypted secrets                                                                                 |
-| `BETTER_AUTH_SECRET`, `CRON_SECRET`                          | Deployed                          | Better Auth session signing secret (32+ chars) and `/api/cron/worker` bearer secret                                                                                            |
-| `COMPOSIO_*`, `GOOGLE_*`, `EXA_API_KEY`, `ANTHROPIC_API_KEY` | Optional                          | Optional integrations—when omitted, dependent tools and skills hide automatically                                                                                              |
+| Variable                                             | Needed for                             | What it is                                                                                                |
+| ---------------------------------------------------- | -------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `BETTER_AUTH_SECRET`, `CRON_SECRET`                  | Any deployment                         | Secrets for sign-in sessions and for `/api/cron/worker`                                                   |
+| `CREDENTIAL_ENCRYPTION_KEY`                          | Any deployment                         | 32 bytes in base64. Encrypts stored keys. `CREDENTIAL_ENCRYPTION_KEY_ID` is its label, `v1` on Vercel     |
+| `DATABASE_URL`, `DATABASE_MIGRATION_URL`             | Any deployment                         | Postgres 16+. The first must use a login that Row-Level Security applies to. Neon on Vercel fills in both |
+| `APP_BASE_URL`                                       | Live agents                            | Public HTTPS address. On Vercel it defaults to the production domain                                      |
+| `SENT_AGENT_TEMPLATE_ID`                             | Live signup                            | The template new agents start from. Signup answers `503` without it                                       |
+| `SENT_LIVE_CALLS_ENABLED`                            | Live agents                            | `false` by default                                                                                        |
+| `SENT_SANDBOX_MODE`                                  | No                                     | `true` by default                                                                                         |
+| `SENT_ORG_API_KEY`, `SENT_CAMPAIGN_ID`               | Pool commands, **never on the server** | Your organization's `admin` key, and Sent's ID for the campaign                                           |
+| `SENT_DM_API_KEY`, `SENT_PROFILE_ID`                 | `doctor` and live test scripts         | A test Sender Profile and its key. The app itself uses each user's own key                                |
+| `SENT_DM_WEBHOOK_SECRET`                             | No                                     | For testing a webhook you made in the dashboard                                                           |
+| `SENT_PROTECTED_AGENT_IDS`, `SENT_PROTECTED_NUMBERS` | No                                     | Agents and numbers on your account that this code must never touch                                        |
+| `COMPOSIO_*`, `GOOGLE_*`, `EXA_API_KEY`              | No                                     | Calendar, email and web search. Tools that need a missing one are hidden                                  |
+| `ANTHROPIC_API_KEY`                                  | `npm run local`                        | Lets Claude play the assistant on your machine                                                            |
 
 ## Going from demo to production
 
-Before flipping `SENT_SANDBOX_MODE=false` / `SENT_LIVE_CALLS_ENABLED=true` and serving real users, review what the local demo simplifies:
-
-| Area                      | Simplified in local demo                                                                                                      | Required for production                                                                                                                                                                                                                                         |
-| ------------------------- | ----------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Sender Profiles & numbers | The local stub hands out ready-made profiles                                                                                  | Fill the pool with real profiles, back up `CREDENTIAL_ENCRYPTION_KEY` (Sent shows each profile's key once), and run `npm run profiles:delete` when the app alerts that one is due ([Pool guide](./scripts/phase4/README.md))                                    |
-| Channels & KYC            | Runs against a local Sent stub (`npm run demo`) and defaults `POST /v3/messages` to `"sandbox": true` (skips template lookup) | Complete KYC, US 10DLC or toll-free verification, WhatsApp Business Account setup (if used), and template approval ([Account Setup](https://docs.sent.dm/start/quickstart/account-setup))                                                                       |
-| Sandbox caveats           | Safe for `POST /v3/messages`                                                                                                  | `DELETE /v3/webhooks/{id}`, `DELETE /v3/sender-profiles/{id}`, and `POST /v3/channels/whatsapp` ignore `"sandbox": true` and run live; `/v3/agents/*` has no sandbox ([Sandbox Mode](https://docs.sent.dm/reference/api/test-mode))                             |
-| Consent & Opt-outs        | Uses fictional E.164 numbers (`+12125550101`, `+14155550100`) and local consent rows                                          | Capture unbundled prior express written consent (TCPA/CTIA, GDPR/PECR, Meta), store auditable proof, honor GDPR deletion requests, and mirror opt-outs via `PATCH /v3/contacts/{id}` ([Compliance](https://docs.sent.dm/start/advanced/compliance-regulations)) |
-| Webhook processing        | Local stub delivers directly to `127.0.0.1`                                                                                   | Acknowledge `2xx` only after persisting `webhook-id` dedup rows, process side effects via durable job queue (`/api/cron/worker` + `after()`), and support 24-hour signing-secret rotation ([Webhooks](https://docs.sent.dm/start/webhooks/getting-started))     |
-| Storage, Auth & Secrets   | Disposable local Postgres + generated dev encryption key                                                                      | Managed Postgres 16+ with non-superuser RLS role, KMS/vault-managed encryption key rotation, Better Auth over HTTPS, and rate-limited signup/send routes                                                                                                        |
-| Idempotency               | Generated per local test operation                                                                                            | Derive deterministic keys from immutable domain IDs matching `^[a-zA-Z0-9_-]{1,255}$` (dots, spaces, and `@` are silently ignored by Sent) and treat `409 CONFLICT_001` as outcome-unknown ([Idempotency](https://docs.sent.dm/reference/api/idempotency))      |
+| Area        | In the local demo                          | Before real people use it                                                                                                                                                 |
+| ----------- | ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Numbers     | The stand-in hands out ready-made profiles | [Fill the pool](./scripts/phase4/README.md) and back up `CREDENTIAL_ENCRYPTION_KEY`. Run `npm run profiles:delete` when the app alerts you                                |
+| Account     | No checks                                  | Complete KYC and US 10DLC registration ([Account setup](https://docs.sent.dm/start/quickstart/account-setup))                                                             |
+| Consent     | Made-up numbers and consent rows           | Have a lawyer check your consent wording. Keep proof of it, honor deletion requests and `STOP` ([Compliance](https://docs.sent.dm/start/advanced/compliance-regulations)) |
+| Phone calls | Simulated, with no audio                   | Call one agent yourself, confirm with the code, and watch what a minute costs                                                                                             |
+| Worker      | Runs all the time                          | Runs every minute ([why](#deploy-your-own)). `OPS_ALERT_WEBHOOK_URL` tells you when something needs a person                                                              |
+| Secrets     | Made for each run                          | Plan how you'd rotate them. Add rate limits to signup                                                                                                                     |
+| Sandbox     | Nothing reaches Sent                       | Read [Sandbox mode](https://docs.sent.dm/reference/api/test-mode): some endpoints always run live                                                                         |
 
 ## Extend with an AI coding agent
 
-This repository includes [`AGENTS.md`](./AGENTS.md) with project layout, test commands, and Sent invariants, plus [`prompts/starter-to-product.md`](./prompts/starter-to-product.md) for guided adaptation. Give your coding agent live Sent context:
+[`AGENTS.md`](./AGENTS.md) holds the layout, the commands and the rules to keep. [`prompts/starter-to-product.md`](./prompts/starter-to-product.md) walks an agent through making this your own. Give it Sent's docs too:
 
 - **Sent Docs Index (`llms.txt`):** `https://docs.sent.dm/llms.txt` (full bundle: `https://docs.sent.dm/llms-full.txt`)
 - **Sent Agent Skills:** `npx skills add https://github.com/sentdm/sent-plugin --skill sent`
@@ -190,7 +234,7 @@ claude "Help me adapt this Sent starter to my product. Follow AGENTS.md and prom
 
 ```bash
 npm run check         # formatting, lint, typecheck, full Vitest + Postgres RLS suite, and next build
-npm run demo          # full HTTP + worker + local Sent stub end-to-end smoke run (no API keys)
+npm run demo          # the real app and worker against a local stand-in for Sent (no API keys)
 npm run doctor        # verify local environment, Node version, and Postgres setup
 ```
 
@@ -204,7 +248,7 @@ To check, fill, and empty the pool of Sender Profiles, or upgrade running agents
 
 ## Contributing & security
 
-Contributions are welcome—see [CONTRIBUTING.md](./CONTRIBUTING.md). Report security vulnerabilities privately via [SECURITY.md](./SECURITY.md) rather than opening a public issue.
+Contributions are welcome. See [CONTRIBUTING.md](./CONTRIBUTING.md). Report security vulnerabilities privately via [SECURITY.md](./SECURITY.md) rather than opening a public issue.
 
 ## License
 

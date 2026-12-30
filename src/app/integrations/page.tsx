@@ -1,132 +1,111 @@
-import { Suspense } from "react";
+import { Suspense, type ReactNode } from "react";
+import type { Metadata } from "next";
 import { io } from "next/cache";
 import { headers } from "next/headers";
-import Link from "next/link";
+import { AccountsOff, Loading, SignInFirst } from "@/components/notice";
+import { Page } from "@/components/page";
 import { resolveWebAccount } from "@/lib/auth/session";
 import { listTenantIntegrations } from "@/lib/composio/integrations";
-import { getApp } from "@/lib/server";
+import { appIfReady } from "@/lib/server";
+import { formatTime } from "@/lib/time";
 import { IntegrationCard } from "./integration-card";
 
-const DESCRIPTIONS = {
+export const metadata: Metadata = {
+  title: "Connected Apps",
+  robots: { index: false },
+};
+
+const APPS = {
   googlecalendar: {
     title: "Google Calendar",
-    scopeBadge: "Calendar",
     description:
-      "Check free time and manage events. Inviting guests or changing shared events waits for your approval.",
+      "Your assistant checks your free time and manages your events. Inviting guests or changing an event they’re in waits for your approval.",
   },
   gmail: {
     title: "Gmail",
-    scopeBadge: "Send only",
     description:
-      "Send emails after you approve each draft. Your assistant cannot read or search your inbox.",
+      "Your assistant sends an email once you approve it. It can’t read or search your inbox.",
   },
 } as const;
 
-async function IntegrationsList(props: {
-  searchParams: Promise<Record<string, string | string[] | undefined>>;
-}) {
+type Query = Promise<Record<string, string | string[] | undefined>>;
+
+async function IntegrationsList({ query }: { query: Query }) {
   await io();
-  const [requestHeaders, query] = await Promise.all([
-    headers(),
-    props.searchParams,
+  const app = appIfReady();
+  if (!app) return <AccountsOff />;
+  const account = await resolveWebAccount(app.db, await headers(), app.now());
+  const user = account?.user;
+  const tenantId = user?.tenantIds[0];
+  if (!tenantId) return <SignInFirst to="Connect Your Apps" />;
+
+  const [items, { connected, pending, error }] = await Promise.all([
+    listTenantIntegrations(app, tenantId, { syncPending: true }),
+    query,
   ]);
 
-  let app;
-  try {
-    app = getApp();
-  } catch {
-    return (
-      <div className="rounded-xl border border-sent-border bg-sent-card p-6 text-sm text-sent-muted-fg">
-        Service is temporarily unavailable.
-      </div>
-    );
-  }
-
-  const account = await resolveWebAccount(app.db, requestHeaders, app.now());
-  const tenantId = account?.user?.tenantIds[0];
-  if (!tenantId) {
-    return (
-      <div className="rounded-xl border border-sent-border bg-sent-card p-6 text-sm text-sent-muted-fg">
-        <Link href="/signin" className="font-medium text-sent-accent underline">
-          Sign in
-        </Link>{" "}
-        to connect Google Calendar or Gmail.
-      </div>
-    );
-  }
-
-  const items = await listTenantIntegrations(app, tenantId, {
-    syncPending: true,
-  });
-
-  const connected =
-    typeof query.connected === "string" ? query.connected : null;
-  const pending = typeof query.pending === "string" ? query.pending : null;
-  const error = typeof query.error === "string" ? query.error : null;
-
   return (
-    <div className="space-y-4">
+    <div className="space-y-6">
       {connected && (
-        <p
-          role="status"
-          className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-4 py-3 text-sm text-sent-fg"
-        >
-          Connected{" "}
-          {connected === "googlecalendar" ? "Google Calendar" : "Gmail"}.
-        </p>
+        <Result tone="border-sent-ok">
+          {connected === "googlecalendar" ? "Google Calendar" : "Gmail"} is
+          connected.
+        </Result>
       )}
       {pending && (
-        <p
-          role="status"
-          className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm text-sent-fg"
-        >
-          Finishing connection. Refresh in a few seconds if it stays pending.
-        </p>
+        <Result tone="border-sent-wait">
+          Google is still finishing. Reload this page in a few seconds.
+        </Result>
       )}
       {error && (
-        <p
-          role="alert"
-          className="rounded-xl border border-red-500/40 bg-red-500/10 px-4 py-3 text-sm text-sent-fg"
-        >
-          Could not connect ({error}). Try again.
-        </p>
+        <Result tone="border-sent-danger">
+          The app didn’t connect. Try again, and allow every permission Google
+          asks about.
+        </Result>
       )}
-
-      <div className="flex flex-col gap-4">
+      <ul className="divide-y divide-sent-border border-y border-sent-border">
         {items.map((item) => (
-          <IntegrationCard
-            key={item.toolkit}
-            toolkit={item.toolkit}
-            title={DESCRIPTIONS[item.toolkit].title}
-            scopeBadge={DESCRIPTIONS[item.toolkit].scopeBadge}
-            description={DESCRIPTIONS[item.toolkit].description}
-            configured={item.configured}
-            status={item.status}
-            connectedAt={item.connectedAt}
-          />
+          <li key={item.toolkit} className="py-6">
+            <IntegrationCard
+              toolkit={item.toolkit}
+              title={APPS[item.toolkit].title}
+              description={APPS[item.toolkit].description}
+              configured={item.configured}
+              status={item.status}
+              since={
+                item.connectedAt &&
+                formatTime(new Date(item.connectedAt), user.timeZone)
+              }
+            />
+          </li>
         ))}
-      </div>
+      </ul>
     </div>
   );
 }
 
-export default function IntegrationsPage(props: {
-  searchParams: Promise<Record<string, string | string[] | undefined>>;
-}) {
+function Result({ tone, children }: { tone: string; children: ReactNode }) {
   return (
-    <main className="mx-auto flex w-full max-w-2xl flex-1 flex-col gap-6 px-5 py-12 sm:px-8">
-      <div>
-        <h1 className="font-display text-3xl text-sent-fg">Connected apps</h1>
-        <p className="mt-1.5 text-sm text-sent-muted-fg">
-          Connect apps your assistant can use. Disconnecting removes access
-          right away.
-        </p>
-      </div>
-      <Suspense
-        fallback={<p className="text-sm text-sent-muted-fg">Loading…</p>}
-      >
-        <IntegrationsList searchParams={props.searchParams} />
+    <p
+      role="status"
+      className={`rounded-lg border bg-sent-card px-4 py-3 text-sm text-sent-fg ${tone}`}
+    >
+      {children}
+    </p>
+  );
+}
+
+export default function IntegrationsPage({
+  searchParams,
+}: PageProps<"/integrations">) {
+  return (
+    <Page
+      title="Connected Apps"
+      intro="Choose what your assistant can use. Disconnecting an app cuts its access right away."
+    >
+      <Suspense fallback={<Loading />}>
+        <IntegrationsList query={searchParams} />
       </Suspense>
-    </main>
+    </Page>
   );
 }

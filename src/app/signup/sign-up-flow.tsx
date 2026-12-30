@@ -3,69 +3,168 @@
 import { useEffect, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { SMS_CONSENT_VERSION } from "./sms-consent";
 import { authClient } from "@/components/auth-client";
+import { Field, FieldFrame, FormError } from "@/components/field";
+import { FORM_CARD } from "@/components/form-page";
 import { FormValidationSync } from "@/components/form-validation-sync";
+import { readable, toE164 } from "@/components/phone-number";
+import { SMS_CONSENT_VERSION } from "./sms-consent";
 
 const POLL_MS = 2_000;
 /** The setup job gives up after about this long. */
 const POLL_LIMIT_MS = 120_000;
 
-interface SignUpFlowProps {
-  signedInName?: string;
+type Step =
+  | { name: "account" }
+  | { name: "phone" }
+  | { name: "waitlist" }
+  | { name: "setup"; number: string; state: "working" | "ready" | "slow" };
+
+export function SignUpFlow({ signedInName }: { signedInName?: string }) {
+  const [name, setName] = useState(signedInName);
+  const [step, setStep] = useState<Step>(
+    signedInName ? { name: "phone" } : { name: "account" },
+  );
+
+  switch (step.name) {
+    case "account":
+      return (
+        <AccountForm
+          onDone={(created) => {
+            setName(created);
+            setStep({ name: "phone" });
+          }}
+        />
+      );
+    case "phone":
+      return <PhoneForm name={name ?? ""} onDone={setStep} />;
+    case "waitlist":
+      return (
+        <div role="status" className={FORM_CARD}>
+          <h1 className="font-display text-3xl text-sent-fg">
+            You’re on the Waitlist
+          </h1>
+          <p className="text-base text-pretty text-sent-muted-fg">
+            Every number is taken right now. We’ll reach out as soon as one
+            opens.
+          </p>
+        </div>
+      );
+    case "setup":
+      return (
+        <Setup {...step} onChange={(state) => setStep({ ...step, state })} />
+      );
+  }
 }
 
-export function SignUpFlow({ signedInName }: SignUpFlowProps) {
-  const router = useRouter();
-  const [step, setStep] = useState<"account" | "phone" | "done" | "waitlist">(
-    signedInName ? "phone" : "account",
-  );
-  const [name, setName] = useState(signedInName ?? "");
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
-  const [phone, setPhone] = useState("");
-  const [timeZone, setTimeZone] = useState("America/New_York");
-  const [consentSms, setConsentSms] = useState(false);
-  const [senderNumber, setSenderNumber] = useState<string | null>(null);
-  const [setup, setSetup] = useState<"working" | "ready" | "slow">("working");
+function AccountForm({ onDone }: { onDone: (name: string) => void }) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  // The number is reserved before the agent exists, so wait for the agent.
-  useEffect(() => {
-    if (step !== "done" || setup !== "working") return;
-    const startedAt = Date.now();
-    const timer = setInterval(async () => {
-      const res = await fetch("/api/signup", { cache: "no-store" }).catch(
-        () => null,
-      );
-      const data = (await res?.json().catch(() => null)) as {
-        ready?: boolean;
-      } | null;
-      if (data?.ready) setSetup("ready");
-      else if (Date.now() - startedAt > POLL_LIMIT_MS) setSetup("slow");
-    }, POLL_MS);
-    return () => clearInterval(timer);
-  }, [step, setup]);
-
-  async function createAccount(event: FormEvent) {
+  async function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    const name = String(form.get("name")).trim();
     setBusy(true);
     setError(null);
-    const { error: err } = await authClient.signUp.email({
+    const { error: failed } = await authClient.signUp.email({
       name,
-      email,
-      password,
+      email: String(form.get("email")),
+      password: String(form.get("password")),
     });
     setBusy(false);
-    if (err) {
-      setError(err.message ?? "Could not create account.");
-      return;
-    }
-    setStep("phone");
+    if (!failed) return onDone(name);
+    setError(
+      failed.code?.startsWith("USER_ALREADY_EXISTS")
+        ? "That email already has an account. Sign in instead, or use another email."
+        : (failed.message ??
+            "Couldn’t create your account. Check your connection and try again."),
+    );
   }
 
-  async function claimNumber(event: FormEvent) {
+  return (
+    <form id="signup-account-form" onSubmit={onSubmit} className={FORM_CARD}>
+      <FormValidationSync formId="signup-account-form" />
+      <div className="space-y-2">
+        <p className="text-sm text-sent-muted-fg">Step 1 of 2</p>
+        <h1 className="font-display text-4xl text-sent-fg">
+          Create Your Account
+        </h1>
+        <p className="text-base text-sent-muted-fg">
+          You can turn on text messages in the next step.
+        </p>
+      </div>
+      <Field
+        id="signup-name"
+        name="name"
+        label="Name"
+        hint="What your assistant calls you."
+        error="Enter your name."
+        type="text"
+        required
+        maxLength={100}
+        autoComplete="name"
+      />
+      <Field
+        id="signup-email"
+        name="email"
+        label="Email"
+        error="Enter your full email address, such as you@example.com."
+        type="email"
+        inputMode="email"
+        required
+        spellCheck={false}
+        autoCapitalize="none"
+        autoComplete="email"
+        placeholder="you@example.com…"
+      />
+      <Field
+        id="signup-password"
+        name="password"
+        label="Password"
+        hint="At least 8 characters."
+        error="Use at least 8 characters."
+        type="password"
+        required
+        minLength={8}
+        autoComplete="new-password"
+      />
+      {error && <FormError>{error}</FormError>}
+      <button type="submit" disabled={busy} className="btn btn-primary">
+        {busy ? "Creating Account…" : "Create Account"}
+      </button>
+      <p className="text-sm text-sent-muted-fg">
+        Already have an account?{" "}
+        <Link href="/signin" className="link">
+          Sign In
+        </Link>
+      </p>
+    </form>
+  );
+}
+
+const REFUSALS: Record<string, string> = {
+  in_use:
+    "That number or this login already has an assistant. Sign in to the account that uses it, or delete that account first.",
+  invalid_body: "Check your phone number and time zone, then try again.",
+  not_configured:
+    "This site can’t hand out numbers yet. Your account is saved, so you can come back later.",
+  unauthorized: "You were signed out. Sign in, then add your number again.",
+};
+
+function PhoneForm({
+  name,
+  onDone,
+}: {
+  name: string;
+  onDone: (step: Step) => void;
+}) {
+  const router = useRouter();
+  const [consentSms, setConsentSms] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  async function claimNumber(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     // Email signup has already created the account. Skipping SMS sends no phone data.
     if (!consentSms) {
@@ -73,301 +172,81 @@ export function SignUpFlow({ signedInName }: SignUpFlowProps) {
       router.refresh();
       return;
     }
+    const form = new FormData(event.currentTarget);
     setBusy(true);
     setError(null);
-    const res = await fetch("/api/signup", {
+    const response = await fetch("/api/signup", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
-        phone,
+        phone: form.get("phone"),
         name,
-        timeZone,
+        timeZone: form.get("timeZone"),
         consentSms,
         consentVersion: SMS_CONSENT_VERSION,
       }),
     }).catch(() => null);
-    if (!res) {
-      setBusy(false);
-      setError("Could not finish setup. Check your connection and try again.");
-      return;
-    }
-    const data = (await res.json().catch(() => null)) as
+    const data = (await response?.json().catch(() => null)) as
       | { status: "provisioning"; senderNumber: string; ready: boolean }
       | { status: "waitlisted" }
       | { error: string }
-      | null;
+      | null
+      | undefined;
     setBusy(false);
-    if (!res.ok || !data || "error" in data) {
-      setError("Could not finish setup. Check your phone number.");
-      return;
+    if (!data || "error" in data) {
+      const why = data && REFUSALS[data.error];
+      setError(
+        why || "Couldn’t finish setup. Check your connection and try again.",
+      );
+    } else if (data.status === "waitlisted") {
+      onDone({ name: "waitlist" });
+    } else {
+      onDone({
+        name: "setup",
+        number: data.senderNumber,
+        state: data.ready ? "ready" : "working",
+      });
     }
-    if (data.status === "waitlisted") {
-      setStep("waitlist");
-      return;
-    }
-    setSenderNumber(data.senderNumber);
-    setSetup(data.ready ? "ready" : "working");
-    setStep("done");
-  }
-
-  if (step === "waitlist") {
-    return (
-      <div className="space-y-2 rounded-xl border border-sent-border bg-sent-bg p-5">
-        <p className="text-base font-medium text-sent-fg">
-          You’re on the waitlist.
-        </p>
-        <p className="text-sm text-sent-muted-fg">
-          Numbers are currently full. We’ll reach out as soon as one opens.
-        </p>
-      </div>
-    );
-  }
-
-  if (step === "done" && senderNumber && setup !== "ready") {
-    return (
-      <div
-        role="status"
-        className="space-y-2 rounded-xl border border-sent-border bg-sent-bg p-5"
-      >
-        <p className="text-base font-medium text-sent-fg">
-          {setup === "working"
-            ? "Setting up your assistant…"
-            : "Setup is taking longer than usual"}
-        </p>
-        <p className="text-sm text-sent-muted-fg">
-          Your number will be{" "}
-          <span className="font-mono text-sent-fg">{senderNumber}</span>.{" "}
-          {setup === "working" ? (
-            "This usually takes a few seconds."
-          ) : (
-            <>
-              Don’t text it yet. Check{" "}
-              <Link
-                href="/account"
-                className="font-medium text-sent-accent underline"
-              >
-                your account
-              </Link>{" "}
-              for its status.
-            </>
-          )}
-        </p>
-      </div>
-    );
-  }
-
-  if (step === "done" && senderNumber) {
-    return (
-      <div className="space-y-4 rounded-xl border border-emerald-500/40 bg-emerald-500/5 p-5">
-        <p className="text-base font-medium text-sent-fg">
-          Your assistant is ready
-        </p>
-        <p className="text-sm text-sent-muted-fg">
-          Your number is{" "}
-          <span className="rounded border border-sent-border bg-sent-card px-1.5 py-0.5 font-mono font-semibold text-sent-fg">
-            {senderNumber}
-          </span>
-          . Connect Google Calendar or Gmail, then text your number to start.
-        </p>
-        <div className="flex flex-wrap gap-2 pt-1 text-sm font-medium">
-          <Link
-            href="/integrations"
-            className="rounded-lg bg-sent-accent px-3.5 py-2 text-sent-accent-fg transition-opacity hover:opacity-90"
-          >
-            Connect apps →
-          </Link>
-          <a
-            href={`sms:${senderNumber}`}
-            className="rounded-lg border border-sent-line-strong bg-sent-card px-3.5 py-2 text-sent-fg transition-colors hover:border-sent-fg"
-          >
-            Open Messages
-          </a>
-          <Link
-            href="/account"
-            className="rounded-lg px-3 py-2 text-sent-muted-fg hover:text-sent-fg"
-          >
-            Account
-          </Link>
-        </div>
-      </div>
-    );
-  }
-
-  if (step === "account") {
-    return (
-      <form
-        id="signup-account-form"
-        onSubmit={createAccount}
-        className="flex flex-col gap-4"
-      >
-        <FormValidationSync formId="signup-account-form" />
-        <div className="space-y-2">
-          <p className="sent-eyebrow">Sent Assistant · Step 1 of 2</p>
-          <h1 className="font-display text-3xl text-sent-fg">
-            Create your account
-          </h1>
-          <p className="text-sm text-sent-muted-fg">
-            You can turn on text messages in the next step.
-          </p>
-        </div>
-
-        <div className="flex flex-col gap-1 text-sm">
-          <label htmlFor="signup-name" className="font-medium text-sent-fg">
-            Name
-          </label>
-          <input
-            id="signup-name"
-            type="text"
-            required
-            autoComplete="name"
-            data-error="signup-name-error"
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            className="sent-input rounded-lg border px-3 py-2 text-sm"
-          />
-          <div id="signup-name-error" className="field-error">
-            <span role="img" aria-label="Error">
-              !
-            </span>{" "}
-            Enter your name.
-          </div>
-        </div>
-
-        <div className="flex flex-col gap-1 text-sm">
-          <label htmlFor="signup-email" className="font-medium text-sent-fg">
-            Email
-          </label>
-          <span id="signup-email-hint" className="text-xs text-sent-muted-fg">
-            Example: you@example.com
-          </span>
-          <input
-            id="signup-email"
-            type="email"
-            required
-            autoComplete="email"
-            aria-describedby="signup-email-hint"
-            data-error="signup-email-error"
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            className="sent-input rounded-lg border px-3 py-2 text-sm"
-          />
-          <div id="signup-email-error" className="field-error">
-            <span role="img" aria-label="Error">
-              !
-            </span>{" "}
-            Enter a valid email address.
-          </div>
-        </div>
-
-        <div className="flex flex-col gap-1 text-sm">
-          <label htmlFor="signup-password" className="font-medium text-sent-fg">
-            Password
-          </label>
-          <span
-            id="signup-password-hint"
-            className="text-xs text-sent-muted-fg"
-          >
-            At least 8 characters.
-          </span>
-          <input
-            id="signup-password"
-            type="password"
-            required
-            minLength={8}
-            autoComplete="new-password"
-            aria-describedby="signup-password-hint"
-            data-error="signup-password-error"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            className="sent-input rounded-lg border px-3 py-2 text-sm"
-          />
-          <div id="signup-password-error" className="field-error">
-            <span role="img" aria-label="Error">
-              !
-            </span>{" "}
-            Use at least 8 characters.
-          </div>
-        </div>
-
-        {error && (
-          <p role="alert" className="text-sm text-red-600 dark:text-red-400">
-            {error}
-          </p>
-        )}
-
-        <button
-          type="submit"
-          disabled={busy}
-          className="rounded-lg bg-sent-accent px-4 py-2.5 text-sm font-medium text-sent-accent-fg transition-opacity hover:opacity-90 disabled:opacity-50"
-        >
-          {busy ? "Creating account…" : "Continue"}
-        </button>
-
-        <p className="text-sm text-sent-muted-fg">
-          Already have an account?{" "}
-          <Link
-            href="/signin"
-            className="font-medium text-sent-accent underline"
-          >
-            Sign in
-          </Link>
-        </p>
-      </form>
-    );
   }
 
   return (
-    <form
-      id="signup-phone-form"
-      onSubmit={claimNumber}
-      className="flex flex-col gap-4"
-    >
+    <form id="signup-phone-form" onSubmit={claimNumber} className={FORM_CARD}>
       <FormValidationSync formId="signup-phone-form" />
       <div className="space-y-2">
-        <p className="sent-eyebrow">Sent Assistant · Step 2 of 2</p>
-        <h1 className="font-display text-3xl text-sent-fg">
-          Text your personal assistant
+        <p className="text-sm text-sent-muted-fg">Step 2 of 2</p>
+        <h1 className="font-display text-4xl text-sent-fg">
+          Text Your Personal Assistant
         </h1>
-        <p className="text-sm leading-relaxed text-sent-muted-fg">
+        <p className="text-base leading-relaxed text-pretty text-sent-muted-fg">
           Your account is ready. Text messages are optional. You can turn them
           on later from your account.
         </p>
       </div>
 
-      <div className="flex flex-col gap-1 text-sm">
-        <label htmlFor="signup-phone" className="font-medium text-sent-fg">
-          Mobile number{" "}
-          {!consentSms && (
-            <span className="font-normal text-sent-muted-fg">(optional)</span>
-          )}
-        </label>
-        <span id="signup-phone-hint" className="text-xs text-sent-muted-fg">
-          Include your country code.
-        </span>
-        <input
-          id="signup-phone"
-          type="tel"
-          required={consentSms}
-          disabled={busy}
-          pattern="\+[1-9]\d{7,14}"
-          placeholder="+12125550100"
-          autoComplete="tel"
-          aria-describedby="signup-phone-hint"
-          data-error="signup-phone-error"
-          value={phone}
-          onChange={(e) => {
-            setPhone(e.target.value);
-            setError(null);
-          }}
-          className="sent-input rounded-lg border px-3 py-2 font-mono text-sm"
-        />
-        <div id="signup-phone-error" className="field-error">
-          <span role="img" aria-label="Error">
-            !
-          </span>{" "}
-          Include your country code starting with +, like +12125550100.
-        </div>
-      </div>
+      <Field
+        id="signup-phone"
+        name="phone"
+        label="Mobile number"
+        note={consentSms ? undefined : "(optional)"}
+        hint="Outside the US, start with + and your country code."
+        error="Enter the full number, such as +12125550100."
+        type="tel"
+        inputMode="tel"
+        required={consentSms}
+        disabled={busy}
+        pattern="\+[1-9]\d{7,14}"
+        placeholder="+12125550100…"
+        autoComplete="tel"
+        className="tabular-nums"
+        onBlur={(event) => {
+          event.target.value = toE164(event.target.value);
+        }}
+        onKeyDown={(event) => {
+          // Enter submits without leaving the field first.
+          if (event.key === "Enter")
+            event.currentTarget.value = toE164(event.currentTarget.value);
+        }}
+      />
 
       <div className="space-y-2.5 rounded-xl border border-sent-border bg-sent-bg p-4 text-sm leading-relaxed">
         <label
@@ -376,6 +255,7 @@ export function SignUpFlow({ signedInName }: SignUpFlowProps) {
         >
           <input
             id="signup-consent"
+            name="consentSms"
             type="checkbox"
             disabled={busy}
             checked={consentSms}
@@ -398,10 +278,10 @@ export function SignUpFlow({ signedInName }: SignUpFlowProps) {
         </p>
         <p
           id="signup-sms-links"
-          className="flex flex-wrap gap-x-4 pl-7 font-medium text-sent-accent"
+          className="flex flex-wrap gap-x-4 pl-7 font-medium"
         >
           <a
-            className="underline underline-offset-2"
+            className="link"
             href="https://www.sent.dm/legal/terms-of-service"
             target="_blank"
             rel="noopener noreferrer"
@@ -409,7 +289,7 @@ export function SignUpFlow({ signedInName }: SignUpFlowProps) {
             Terms of Service
           </a>
           <a
-            className="underline underline-offset-2"
+            className="link"
             href="https://www.sent.dm/legal/privacy-policy"
             target="_blank"
             rel="noopener noreferrer"
@@ -419,51 +299,127 @@ export function SignUpFlow({ signedInName }: SignUpFlowProps) {
         </p>
       </div>
 
-      {consentSms && (
-        <div className="flex flex-col gap-1 text-sm">
-          <label htmlFor="signup-tz" className="font-medium text-sent-fg">
-            Time zone
-          </label>
-          <span id="signup-tz-hint" className="text-xs text-sent-muted-fg">
-            Reminders use this time zone.
-          </span>
-          <input
-            id="signup-tz"
-            type="text"
-            required
-            aria-describedby="signup-tz-hint"
-            data-error="signup-tz-error"
-            value={timeZone}
-            onChange={(e) => setTimeZone(e.target.value)}
-            className="sent-input rounded-lg border px-3 py-2 font-mono text-sm"
-          />
-          <div id="signup-tz-error" className="field-error">
-            <span role="img" aria-label="Error">
-              !
-            </span>{" "}
-            Enter a time zone.
-          </div>
-        </div>
-      )}
-
-      {error && (
-        <p role="alert" className="text-sm text-red-600 dark:text-red-400">
-          {error}
-        </p>
-      )}
+      {consentSms && <TimeZoneField disabled={busy} />}
+      {error && <FormError>{error}</FormError>}
 
       <button
         type="submit"
         formNoValidate={!consentSms}
         disabled={busy}
-        className="rounded-lg bg-sent-accent px-4 py-2.5 text-sm font-medium text-sent-accent-fg transition-opacity hover:opacity-90 disabled:opacity-50"
+        className="btn btn-primary"
       >
         {busy
-          ? "Setting up…"
+          ? "Setting Up…"
           : consentSms
-            ? "Get my number"
-            : "Continue without texts"}
+            ? "Get My Number"
+            : "Continue Without Texts"}
       </button>
     </form>
+  );
+}
+
+/** Rendered only after the visitor agrees, so it always runs in their browser. */
+function TimeZoneField({ disabled }: { disabled: boolean }) {
+  const [zones] = useState(() => {
+    const own = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const all = Intl.supportedValuesOf("timeZone");
+    return { own, all: all.includes(own) ? all : [own, ...all] };
+  });
+  return (
+    <FieldFrame
+      id="signup-tz"
+      label="Time zone"
+      hint="Reminders use this time zone."
+      error="Choose a time zone."
+    >
+      <select
+        id="signup-tz"
+        name="timeZone"
+        required
+        disabled={disabled}
+        defaultValue={zones.own}
+        aria-describedby="signup-tz-hint"
+        data-error="signup-tz-error"
+        className="sent-input w-full rounded-lg border px-3 py-2 text-base sm:text-sm"
+      >
+        {zones.all.map((zone) => (
+          <option key={zone} value={zone}>
+            {zone.replaceAll("_", " ")}
+          </option>
+        ))}
+      </select>
+    </FieldFrame>
+  );
+}
+
+function Setup({
+  number,
+  state,
+  onChange,
+}: {
+  number: string;
+  state: "working" | "ready" | "slow";
+  onChange: (state: "ready" | "slow") => void;
+}) {
+  // The number is reserved before the agent exists, so wait for the agent.
+  useEffect(() => {
+    if (state !== "working") return;
+    const startedAt = Date.now();
+    const timer = setInterval(async () => {
+      const response = await fetch("/api/signup", { cache: "no-store" }).catch(
+        () => null,
+      );
+      const data = (await response?.json().catch(() => null)) as {
+        ready?: boolean;
+      } | null;
+      if (data?.ready) onChange("ready");
+      else if (Date.now() - startedAt > POLL_LIMIT_MS) onChange("slow");
+    }, POLL_MS);
+    return () => clearInterval(timer);
+  }, [state, onChange]);
+
+  const title = {
+    working: "Setting Up Your Assistant…",
+    slow: "Setup Is Taking Longer Than Usual",
+    ready: "Your Assistant Is Ready",
+  }[state];
+
+  return (
+    <div role="status" className={FORM_CARD}>
+      <h1 className="font-display text-3xl text-sent-fg">{title}</h1>
+      <p className="text-3xl font-semibold tracking-tight text-sent-fg tabular-nums">
+        {readable(number)}
+      </p>
+      {state === "working" && (
+        <p className="text-base text-sent-muted-fg">
+          This is your assistant’s number. Setup usually takes a few seconds.
+        </p>
+      )}
+      {state === "slow" && (
+        <p className="text-base text-pretty text-sent-muted-fg">
+          Don’t text this number yet. Check{" "}
+          <Link href="/account" className="link">
+            your account
+          </Link>{" "}
+          for its status.
+        </p>
+      )}
+      {state === "ready" && (
+        <>
+          <p className="text-base text-pretty text-sent-muted-fg">
+            Text it to start. Calls can take up to an hour longer to work, and
+            your assistant will ask you to text a code on each one.
+          </p>
+          <div className="flex flex-wrap gap-2.5">
+            <a href={`sms:${number}`} className="btn btn-primary">
+              Text Your Assistant
+            </a>
+            <Link href="/integrations" className="btn">
+              Connect Apps
+            </Link>
+          </div>
+        </>
+      )}
+    </div>
   );
 }

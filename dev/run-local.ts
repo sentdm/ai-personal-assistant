@@ -27,7 +27,9 @@ async function main(): Promise<void> {
   });
   stopWithProcess(local);
   const lines = [
-    `Ready, with ${model}. In another terminal:`,
+    `Ready, with ${model}. The website is at ${local.url}`,
+    "",
+    "To text an assistant, in another terminal:",
     "",
     "  npm run chat -- --as maya",
     "  npm run chat -- --as sam",

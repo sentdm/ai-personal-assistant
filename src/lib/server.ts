@@ -1,6 +1,7 @@
 import "server-only";
 import { after } from "next/server";
 import { DEFAULT_LIMITS, type App } from "@/lib/app";
+import { isAuthConfigured } from "@/lib/auth/better-auth";
 import { createDatabase } from "@/lib/db/client";
 import { EnvError, getEnv, isLoopback, requireEnv } from "@/lib/env";
 import { runDueJobs } from "@/lib/jobs/run";
@@ -45,6 +46,17 @@ function createApp(): App {
     now: () => new Date(),
     limits: DEFAULT_LIMITS,
   };
+}
+
+/** The app, or nothing while this deployment has no database or keys. Pages then say so. */
+export function appIfReady(): App | undefined {
+  try {
+    if (!isAuthConfigured()) return undefined;
+    return getApp();
+  } catch (error) {
+    console.error(error instanceof EnvError ? error.message : "Can't start.");
+    return undefined;
+  }
 }
 
 /** Run a request against the app, or answer 503 while its configuration is incomplete. */

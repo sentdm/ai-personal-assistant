@@ -46,7 +46,7 @@ npm run profiles:save-template -- --agent <agent ID> --name "Personal Assistant"
 npm run profiles:fill -- --count 1 --live
 ```
 
-Run one at a time. It creates the profiles and checks each number once. A number can take hours to arrive, and you don't need to wait: the server's cron job asks about 10 waiting profiles every minute, each with its own key, and signup can use one as soon as its number is `ACTIVE`. The job's answer counts them under `pool`.
+Run one at a time. It creates the profiles and checks each number once. A number can take hours to arrive, and you don't need to wait: the server's worker asks about 10 waiting profiles each time it runs, which should be every minute, each with its own key, and signup can use one as soon as its number is `ACTIVE`. The job's answer counts them under `pool`.
 
 If the command stops, run it again: unfinished profiles count toward `--count`, so it doesn't buy more. `--count 0` finishes creates that were cut off, and says what each waiting profile waits for.
 
@@ -75,6 +75,8 @@ npm run agents:upgrade -- --tag 2027-01-reminders --rollback --live   # back to 
 ```
 
 Deploy the server first and run this from the same commit, because Sent can only grant tools that the server already offers. It doesn't use the organization's key.
+
+An agent from before phone calls also gets its number set up for them. Sent took 22 seconds for that on 2026-12-30, so allow about a minute per agent. A rollback turns calls off again for an agent that didn't have them.
 
 Each agent gets everything in one new version, and only after Sent reads the draft back as we sent it. You can stop it at any time and run it again. It skips agents that aren't live, because a deploy would also resume a paused one. A tag stands for one set of contents, so a new change needs a new tag.
 

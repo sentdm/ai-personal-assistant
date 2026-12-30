@@ -3,92 +3,87 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { SentMark } from "./sent-mark";
+import { SITE } from "./site";
 
+/** `personal` pages show what belongs to whoever is signed in, and say so to anyone else. */
 const NAV_ITEMS = [
-  { href: "/approvals", label: "Approvals" },
-  { href: "/integrations", label: "Connected apps" },
-  { href: "/account", label: "Account" },
+  { href: "/demo/plan-dinner", section: "/demo", label: "Demo" },
+  {
+    href: "/approvals",
+    section: "/approvals",
+    label: "Approvals",
+    personal: true,
+  },
+  {
+    href: "/integrations",
+    section: "/integrations",
+    label: "Connected Apps",
+    personal: true,
+  },
+  { href: "/account", section: "/account", label: "Account", personal: true },
 ] as const;
 
 export function SiteHeader() {
   const pathname = usePathname();
+  const onPersonal = NAV_ITEMS.some(
+    (item) => "personal" in item && pathname === item.section,
+  );
+  const links = NAV_ITEMS.map(({ href, section, label }) => {
+    const active = pathname === section || pathname.startsWith(`${section}/`);
+    return (
+      <Link
+        key={href}
+        href={href}
+        aria-current={active ? "page" : undefined}
+        className={`shrink-0 rounded-md px-3 py-2 text-sm font-medium transition-colors ${
+          active
+            ? "bg-sent-muted text-sent-fg"
+            : "text-sent-muted-fg hover:text-sent-fg"
+        }`}
+      >
+        {label}
+      </Link>
+    );
+  });
 
   return (
-    <header className="sticky top-0 z-20 border-b border-sent-line bg-sent-bg/90 backdrop-blur-md">
-      <div className="mx-auto flex h-15 w-full max-w-5xl items-center gap-6 px-5 sm:px-8">
+    <header className="sticky top-0 z-20 border-b border-sent-line bg-sent-bg/90 pt-[env(safe-area-inset-top)] backdrop-blur-md">
+      <div className="mx-auto flex h-16 w-full max-w-5xl items-center gap-4 px-5 sm:px-8">
         <Link
           href="/"
-          className="flex items-center gap-2.5 text-sent-fg no-underline"
+          translate="no"
+          className="flex min-w-0 items-center gap-2.5 rounded-md text-sent-fg"
         >
-          <SentMark className="size-5 shrink-0 text-sent-fg" />
-          <span className="text-[15px] font-semibold tracking-tight">
-            Personal Agent Platform
+          <SentMark className="size-5 shrink-0" />
+          <span className="truncate text-[15px] font-semibold tracking-tight">
+            {SITE.name}
           </span>
         </Link>
-
-        <nav aria-label="Primary" className="hidden items-center gap-1 sm:flex">
-          {NAV_ITEMS.map((item) => {
-            const active = pathname === item.href;
-            return (
-              <Link
-                key={item.href}
-                href={item.href}
-                aria-current={active ? "page" : undefined}
-                className={`relative rounded-md px-3 py-1.5 text-[13px] font-medium transition-colors ${
-                  active
-                    ? "text-sent-fg"
-                    : "text-sent-muted-fg hover:text-sent-fg"
-                }`}
-              >
-                {item.label}
-                {active && (
-                  <span
-                    aria-hidden="true"
-                    className="absolute inset-x-3 -bottom-[13px] h-0.5 bg-sent-accent"
-                  />
-                )}
-              </Link>
-            );
-          })}
+        <nav aria-label="Main" className="hidden items-center gap-0.5 md:flex">
+          {links}
         </nav>
-
-        <div className="ml-auto flex items-center gap-2">
+        <div
+          className={`ml-auto shrink-0 items-center gap-1 ${onPersonal ? "hidden" : "flex"}`}
+        >
           <Link
             href="/signin"
-            className="rounded-md px-3 py-1.5 text-[13px] font-medium text-sent-muted-fg transition-colors hover:text-sent-fg"
+            className="rounded-md px-3 py-2 text-sm font-medium text-sent-muted-fg transition-colors hover:text-sent-fg"
           >
-            Sign in
+            Sign In
           </Link>
           <Link
             href="/signup"
-            className="rounded-md bg-sent-accent px-3.5 py-1.5 text-[13px] font-medium text-sent-accent-fg transition-opacity hover:opacity-90"
+            className="btn btn-primary hidden sm:inline-flex"
           >
-            Get started
+            Get Your Number
           </Link>
         </div>
       </div>
-
       <nav
-        aria-label="Mobile"
-        className="flex items-center gap-1 overflow-x-auto border-t border-sent-line px-4 py-1.5 sm:hidden"
+        aria-label="Main"
+        className="flex items-center gap-0.5 overflow-x-auto border-t border-sent-line px-3 py-1 md:hidden"
       >
-        {NAV_ITEMS.map((item) => {
-          const active = pathname === item.href;
-          return (
-            <Link
-              key={item.href}
-              href={item.href}
-              aria-current={active ? "page" : undefined}
-              className={`shrink-0 rounded-md px-2.5 py-1 text-xs font-medium ${
-                active
-                  ? "bg-sent-muted text-sent-fg"
-                  : "text-sent-muted-fg hover:text-sent-fg"
-              }`}
-            >
-              {item.label}
-            </Link>
-          );
-        })}
+        {links}
       </nav>
     </header>
   );

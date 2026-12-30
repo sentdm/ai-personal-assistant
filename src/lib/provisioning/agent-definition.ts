@@ -12,7 +12,10 @@ import { MAX_CALL_SECONDS } from "@/lib/calls";
 import type { AgentDefinition, AgentSkill } from "@/lib/sent/types";
 import { TOOLS } from "@/lib/tools";
 
-/** The models every assistant uses for texts and for calls, on Sent's own keys. */
+/**
+ * The models every assistant uses for texts and for calls, on Sent's own keys. Without `voice`,
+ * numbers take texts only.
+ */
 const MODELS = {
   orchestrator: {
     provider: "anthropic",
