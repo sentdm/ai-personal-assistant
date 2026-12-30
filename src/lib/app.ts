@@ -31,7 +31,7 @@ export interface App {
 export interface Limits {
   /** The whole tool call. Sent gives up at about 20 seconds. */
   toolMs: number;
-  /** Listing the agent's instances. A slow list counts as a refusal. */
+  /** Asking Sent who is connected. A slow answer counts as a refusal. */
   ownerCheckMs: number;
   /** How long action_status waits for an approval to arrive and run. */
   statusMs: number;

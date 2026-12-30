@@ -269,7 +269,7 @@ const calls: [string, unknown, (sent: SentClient) => Promise<unknown>][] = [
   ],
   [
     "GET /v3/agents/{id}/instances/{instanceId}",
-    {},
+    { id: "i1", contact_id: "c1", state: "waiting", ended_at: null },
     (s) => s.instances.get("a1", "i1"),
   ],
   [

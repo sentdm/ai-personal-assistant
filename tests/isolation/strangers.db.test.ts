@@ -25,6 +25,25 @@ function instanceOf(person: Person, phone: string) {
     .find((i) => i.contactId === contactId)!;
 }
 
+/** Open conversations with no text and no webhook. Returns the phones. */
+async function openQuietly(person: Person, phones: string[]) {
+  await person.sent.instances.create(
+    person.sentAgentId,
+    { instances: phones.map((phone_number) => ({ phone_number })) },
+    { idempotencyKey: crypto.randomUUID() },
+  );
+  return phones;
+}
+
+/** Why the last tool call was refused, from the audit log. */
+async function lastReason(person: Person) {
+  const { rows } = await world.database.admin.query<{ reason: string | null }>(
+    "select reason from audit_log where tenant_id = $1 and outcome = 'refused' order by id desc limit 1",
+    [person.tenantId],
+  );
+  return rows[0]?.reason;
+}
+
 /** Text the agent from a phone that isn't the owner's, and use a tool in that turn. */
 async function strangerCalls(person: Person, phone = newPhone()) {
   const answers: ToolAnswer[] = [];
@@ -138,16 +157,21 @@ describe("someone who isn't the owner", () => {
 });
 
 describe("when the owner check is unsure", () => {
-  it.each(["error", "hang", "malformed"] as const)(
-    "refuses if the instance list gives: %s",
-    async (list) => {
-      const person = await maya();
-      world.stub.faults.list = list;
-      expect(await search(person)).toEqual({ text: REFUSED, isError: true });
-      world.stub.faults.list = undefined;
-      expect((await search(person)).text).toContain(SECRET);
-    },
-  );
+  it.each(
+    (["counts", "one"] as const).flatMap((only) =>
+      (["error", "hang", "malformed"] as const).map((reads) => ({
+        only,
+        reads,
+      })),
+    ),
+  )("refuses if reading $only gives: $reads", async ({ only, reads }) => {
+    const person = await maya();
+    Object.assign(world.stub.faults, { only, reads });
+    expect(await search(person)).toEqual({ text: REFUSED, isError: true });
+    expect(await lastReason(person)).toBe("read_failed");
+    Object.assign(world.stub.faults, { only: undefined, reads: undefined });
+    expect((await search(person)).text).toContain(SECRET);
+  });
 
   it("refuses before the owner has a conversation, and after it ends", async () => {
     const person = await maya();
@@ -164,43 +188,64 @@ describe("when the owner check is unsure", () => {
     expect((await search(person)).text).toBe(REFUSED);
   });
 
-  it("reads every page of the list", async () => {
+  it("refuses when the one open conversation is a stranger's, and stops it", async () => {
     const person = await maya();
-    const { sentAgentId } = person;
-    const phones = Array.from({ length: 200 }, newPhone);
-    const { created } = await person.sent.instances.create(
-      sentAgentId,
-      { instances: phones.map((phone_number) => ({ phone_number })) },
-      { idempotencyKey: crypto.randomUUID() },
+    await person.sent.instances.end(
+      person.sentAgentId,
+      instanceOf(person, person.phone).id,
     );
-    for (const { instance_id } of created)
-      await person.sent.instances.end(sentAgentId, instance_id);
+    const [quiet] = await openQuietly(person, [newPhone()]);
+    expect((await search(person)).text).toBe(REFUSED);
+    expect(await lastReason(person)).toBe("owner_not_open");
     await world.settle();
-    world.pass(6 * MINUTE);
-    expect((await search(person)).text).toContain(SECRET);
-
-    // This one lands on the second page.
-    const { answers } = await strangerCalls(person);
-    expect(answers[0]!.text).toBe(REFUSED);
+    expect(instanceOf(person, quiet!).state).toBe("ended");
   });
 
-  it("fails closed if any single open-state query errors or hangs", async () => {
+  it("finds the owner's conversation again if it was replaced without our hearing of it", async () => {
     const person = await maya();
-    for (const state of ["pending", "active", "waiting"] as const) {
-      world.stub.faults.list = "error";
-      world.stub.faults.listState = state;
-      expect(await search(person)).toEqual({ text: REFUSED, isError: true });
-    }
-    world.stub.faults.list = "hang";
-    world.stub.faults.listState = "pending";
-    expect(await search(person)).toEqual({ text: REFUSED, isError: true });
-
-    world.stub.faults.list = undefined;
-    world.stub.faults.listState = undefined;
+    const { rows } = await world.database.admin.query<{ id: string }>(
+      "select owner_instance_id id from agents where id = $1",
+      [person.connectionId],
+    );
+    await person.sent.instances.end(person.sentAgentId, rows[0]!.id);
+    await world.settle();
+    await openQuietly(person, [person.phone]);
+    expect((await search(person)).text).toBe(REFUSED);
+    await world.settle();
+    // Straight away: nobody else was here, so there is nothing to wait for.
     expect((await search(person)).text).toContain(SECRET);
   });
 
-  it("queries only open states in parallel and ignores thousands of historical ended instances", async () => {
+  it("stops every stranger, however many are open", async () => {
+    const person = await maya();
+    const phones = Array.from({ length: 250 }, newPhone);
+    await openQuietly(person, phones);
+    expect((await search(person)).text).toBe(REFUSED);
+    expect(await lastReason(person)).toBe("other_contact");
+    await world.settle();
+    await world.settle();
+    const open = world.stub
+      .instances(person.sentAgentId)
+      .filter((i) => i.state !== "ended");
+    expect(open.map((i) => i.id)).toEqual([
+      instanceOf(person, person.phone).id,
+    ]);
+  });
+
+  it("tries again if Sent can't list who is connected", async () => {
+    const person = await maya();
+    const [quiet] = await openQuietly(person, [newPhone()]);
+    Object.assign(world.stub.faults, { only: "list", reads: "error" });
+    expect((await search(person)).text).toBe(REFUSED);
+    await world.settle();
+    expect(instanceOf(person, quiet!).state).not.toBe("ended");
+    world.stub.faults.reads = undefined;
+    world.pass(10_000);
+    await world.settle();
+    expect(instanceOf(person, quiet!).state).toBe("ended");
+  });
+
+  it("takes two reads, however many conversations have ended", async () => {
     const person = await maya();
     const list = world.stub.instances(person.sentAgentId) as unknown[];
     const template = { ...world.stub.instances(person.sentAgentId)[0]! };
@@ -213,47 +258,21 @@ describe("when the owner check is unsure", () => {
         endedAt: new Date("2026-12-01T00:00:00Z"),
       });
 
-    world.stub.listQueries.length = 0;
+    world.stub.conversationReads.length = 0;
     expect((await search(person)).text).toContain(SECRET);
-    const states = world.stub.listQueries
-      .filter((q) => q.agentId === person.sentAgentId)
-      .map((q) => q.state)
-      .sort();
-    expect(states).toEqual(["active", "pending", "waiting"]);
+    expect(world.stub.conversationReads.map((r) => r.read).sort()).toEqual([
+      "counts",
+      "one",
+    ]);
   });
 
-  it("refuses, and says why in the audit log, when open instances are too long to read", async () => {
-    const person = await maya();
-    const list = world.stub.instances(person.sentAgentId) as unknown[];
-    const template = { ...world.stub.instances(person.sentAgentId)[0]! };
-    for (let n = 0; n < 4_000; n++)
-      list.push({
-        ...template,
-        id: `open-${n}`,
-        contactId: `contact-${n}`,
-        state: "waiting",
-        endedAt: null,
-      });
-    // How long 20 pages take here says nothing about Sent.
-    const { limits } = world.app;
-    const { ownerCheckMs } = limits;
-    limits.ownerCheckMs = 5_000;
-    expect((await search(person)).text).toBe(REFUSED);
-    limits.ownerCheckMs = ownerCheckMs;
-    const { rows } = await world.database.admin.query(
-      "select reason from audit_log where tenant_id = $1 order by id desc limit 1",
-      [person.tenantId],
-    );
-    expect(rows).toEqual([{ reason: "list_too_long" }]);
-  });
-
-  it("blocks a stranger via Postgres cooldown even if Sent leaves them out of the list after the webhook lands", async () => {
+  it("blocks a stranger via Postgres cooldown even if Sent leaves them out of the count after the webhook lands", async () => {
     const person = await maya();
     const phone = newPhone();
     const answers: ToolAnswer[] = [];
     world.nextTurn(async (turn) => {
       world.stub.faults.hidden.add(instanceOf(person, phone).id);
-      world.stub.faults.list = "stale";
+      world.stub.faults.reads = "stale";
       await expect
         .poll(async () => {
           const { rows } = await world.database.admin.query(
@@ -271,9 +290,9 @@ describe("when the owner check is unsure", () => {
     expect(instanceOf(person, phone).state).toBe("ended");
   });
 
-  // KNOWN GAP (S3). If Sent omits a stranger from open-state lists AND no webhook has landed yet,
+  // KNOWN GAP (S3). If Sent leaves a stranger out of its count AND no webhook has landed yet,
   // we can't see them. This test records that narrowed gap until Sent signs caller identity on MCP calls.
-  it("lets a stranger through only if Sent omits them from the list before any webhook lands", async () => {
+  it("lets a stranger through only if Sent leaves them out of the count before any webhook lands", async () => {
     const person = await maya();
     const quiet = newPhone();
     const { created } = await person.sent.instances.create(
@@ -282,7 +301,7 @@ describe("when the owner check is unsure", () => {
       { idempotencyKey: crypto.randomUUID() },
     );
     world.stub.faults.hidden.add(created[0]!.instance_id);
-    world.stub.faults.list = "stale";
+    world.stub.faults.reads = "stale";
     expect((await search(person)).text).toContain(SECRET);
   });
 });

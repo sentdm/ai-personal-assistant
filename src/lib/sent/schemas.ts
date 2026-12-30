@@ -145,6 +145,12 @@ export const agentSchema = z.looseObject({
       templates_on_demand: z.boolean().nullish(),
     })
     .nullish(),
+  /** Its conversations. The contract gives no fields, and Sent answers null before the first. */
+  instances: z
+    .looseObject({ ended: z.number(), total: z.number() })
+    .nullish()
+    // Only the owner check reads this, and it refuses without it.
+    .catch(undefined),
   connected_mcp_servers: connectedServers,
 });
 

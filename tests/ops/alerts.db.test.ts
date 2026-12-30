@@ -19,14 +19,14 @@ describe("ops observability alerts", () => {
     await maya.text("Hi");
 
     // 1. Refused owner check
-    world.stub.faults.list = "error";
+    world.stub.faults.reads = "error";
     await maya.call("memory_search", {});
-    world.stub.faults.list = undefined;
+    world.stub.faults.reads = undefined;
     expect(alerts).toContainEqual({
       kind: "owner_check_refused",
       tenantId: maya.tenantId,
       tool: "memory_search",
-      reason: "list_failed",
+      reason: "read_failed",
     });
 
     // 2. Silent reminder wake (miss both wake attempts)

@@ -398,7 +398,7 @@ export class SentClient {
     },
 
     /**
-     * The owner check depends on this list, so the schema is strict: a missing contact or
+     * Strangers are found in this list, so the schema is strict: a missing contact or
      * state is an error, not a blank. Follow `next_cursor` to see every instance.
      */
     list: (
@@ -413,9 +413,9 @@ export class SentClient {
         query: { ...query },
       }),
 
-    /** State, outcome, turns and context. The response is untyped. */
+    /** State, outcome, turns and context. The owner check depends on it, so it is strict. */
     get: (agentId: string, instanceId: string, options?: RequestOptions) =>
-      this.#transport.request(untyped, {
+      this.#transport.request(instanceSchema, {
         ...options,
         method: "GET",
         path: agentPath(agentId, `/instances/${pathId(instanceId)}`),

@@ -7,13 +7,17 @@ import { smsConsent } from "@/lib/consent";
 import { renderContext } from "@/lib/context";
 import type { Tx } from "@/lib/db/client";
 import { agents, users } from "@/lib/db/schema";
-import { enqueue } from "@/lib/jobs/queue";
+import { enqueue, enqueueStop } from "@/lib/jobs/queue";
 import type { McpConnection } from "@/lib/mcp/auth";
-import type { CreatedInstances } from "@/lib/sent/schemas";
+import { recordStrangerCooldown } from "@/lib/mcp/owner-check";
+import type { SentClient } from "@/lib/sent/client";
+import type { CreatedInstances, Instance } from "@/lib/sent/schemas";
 import type { CreateInstancesRequest } from "@/lib/sent/types";
 
 /** A conversation that keeps ending at once is reopened no more often than this. */
 const REOPEN_EVERY_MS = 10 * 60_000;
+/** The states of an open conversation, seen live on 2026-12-26. Asking for `open` finds nothing. */
+const OPEN_STATES = ["pending", "active", "waiting"];
 
 /** What to ask Sent for. Our agent only answers, so this sends no text. */
 export async function ownerConversation(
@@ -112,6 +116,62 @@ export async function reopenOwner(
       .where(eq(agents.id, connectionId));
     return row?.id ?? undefined;
   });
+}
+
+/**
+ * List who is connected, stop everyone but the owner, and save the owner's conversation if it
+ * isn't the one we know. The owner check queues this when it had to refuse.
+ */
+export async function sortConversations(
+  app: App,
+  connection: McpConnection,
+): Promise<void> {
+  const { connectionId, accountId, agentId } = connection;
+  const { ownerContactId, ownerInstanceId } = connection;
+  if (!ownerContactId || !ownerInstanceId) return;
+  const sent = await app.sentFor(accountId);
+  const signal = AbortSignal.timeout(20_000);
+  const open = (
+    await Promise.all(
+      OPEN_STATES.map((state) => everyoneIn(sent, agentId, state, signal)),
+    )
+  ).flat();
+  const strangers = open.filter((i) => i.contact_id !== ownerContactId);
+  const theirs = open.find((i) => i.contact_id === ownerContactId);
+  const now = app.now();
+  await app.db.system(async (tx) => {
+    if (strangers.length > 0)
+      await recordStrangerCooldown(tx, connectionId, now);
+    for (const { id } of strangers)
+      await enqueueStop(tx, connection, id, now, { again: true });
+    if (theirs && theirs.id !== ownerInstanceId)
+      await tx
+        .update(agents)
+        .set({ ownerInstanceId: theirs.id, eventsCursor: null })
+        .where(
+          and(
+            eq(agents.id, connectionId),
+            eq(agents.ownerInstanceId, ownerInstanceId),
+          ),
+        );
+  });
+}
+
+async function everyoneIn(
+  sent: SentClient,
+  agentId: string,
+  state: string,
+  signal: AbortSignal,
+): Promise<Instance[]> {
+  const found: Instance[] = [];
+  let cursor: string | undefined;
+  do {
+    const query = { state, cursor, limit: 200 };
+    const page = await sent.instances.list(agentId, query, { signal });
+    found.push(...page.items);
+    cursor = page.next_cursor ?? undefined;
+  } while (cursor);
+  return found;
 }
 
 const hash = (value: unknown) =>

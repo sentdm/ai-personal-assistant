@@ -11,7 +11,7 @@ import { refreshContext } from "@/lib/context";
 import { accountOfAgent, connectionById } from "@/lib/mcp/connections";
 import { recordStrangerCooldown } from "@/lib/mcp/owner-check";
 import { emitOpsAlert } from "@/lib/ops/alerts";
-import { reopenOwner } from "@/lib/owner-conversation";
+import { reopenOwner, sortConversations } from "@/lib/owner-conversation";
 import { isDeletionDue } from "@/lib/provisioning/profile-pool";
 import { runProvisionJob } from "@/lib/provisioning/signup";
 import { fireReminder } from "@/lib/reminders";
@@ -81,6 +81,8 @@ async function runJob(app: App, job: Job): Promise<void> {
       });
       return;
     }
+    case "sort_conversations":
+      return connection && sortConversations(app, connection);
     case "execute_action":
       return executeAction(app, job.tenantId, job.payload.actionId, connection);
     case "report_action":

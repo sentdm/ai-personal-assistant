@@ -168,10 +168,10 @@ if (process.argv[1]?.endsWith("setup-agent.ts"))
 
     deploy: () => deploy("phase 0"),
     codes: async () => {
-      const instance = (await profileClient().instances.get(
+      const instance = await profileClient().instances.get(
         requireState("agentId"),
         requireState("ownerInstanceId"),
-      )) as { contact_id: string };
+      );
       const nonce = `n${randomUUID().slice(0, 8)}`;
       console.log(
         `T6 should give ${createHash("sha256").update(nonce).digest("hex")}`,

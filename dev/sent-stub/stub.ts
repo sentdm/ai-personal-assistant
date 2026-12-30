@@ -129,11 +129,17 @@ export interface StubOptions {
   toolTimeoutMs?: number;
 }
 
+/** The counts on the agent, one conversation, or a list of them. */
+export type ConversationRead = "counts" | "one" | "list";
+
 export interface Faults {
-  /** How GET …/instances misbehaves. `stale` leaves out the instances in `hidden`. */
-  list?: "error" | "hang" | "malformed" | "stale";
-  /** If set, `list` fault applies only when `?state=` matches this value. */
-  listState?: "pending" | "active" | "waiting" | "ended";
+  /**
+   * How reading conversations misbehaves. `stale` leaves the ones in `hidden` out of the counts
+   * and lists.
+   */
+  reads?: "error" | "hang" | "malformed" | "stale";
+  /** If set, only this way of reading them misbehaves. */
+  only?: ConversationRead;
   hidden: Set<string>;
   /** Drop this many tool answers after the server has done the work. */
   dropAnswers: number;
@@ -160,8 +166,8 @@ export interface Faults {
 
 export function noFaults(): Faults {
   return {
-    list: undefined,
-    listState: undefined,
+    reads: undefined,
+    only: undefined,
     hidden: new Set(),
     dropAnswers: 0,
     repeatWebhooks: false,
@@ -211,8 +217,9 @@ export class SentStub {
   readonly orgNumbers: string[] = [];
   /** Every text an agent sent. */
   readonly outbox: SentText[] = [];
-  /** Every GET …/instances query observed, for asserting state-filtered owner checks. */
-  readonly listQueries: { agentId: string; state: string | null }[] = [];
+  /** Every read of an agent's conversations, to show what an owner check costs. */
+  readonly conversationReads: { agentId: string; read: ConversationRead }[] =
+    [];
   readonly faults = noFaults();
   brain: Brain;
   onText?: (text: SentText) => void;
@@ -589,7 +596,12 @@ export class SentStub {
 
     switch (route) {
       case "GET agents :agent":
-        return ok(this.#describe(agent));
+        return this.#readConversations(agent, "counts", (fault) =>
+          ok({
+            ...this.#describe(agent),
+            instances: fault === "malformed" ? {} : this.#counts(agent, fault),
+          }),
+        );
       case "GET agents :agent draft":
         return ok(pick(agent.definition, CONFIG_SECTIONS));
       case "GET agents :agent versions :item": {
@@ -685,7 +697,12 @@ export class SentStub {
       case "POST agents :agent instances":
         return ok(this.#createInstances(agent, body));
       case "GET agents :agent instances :item":
-        return ok(this.#describeInstance(agent, instance(), true));
+        return this.#readConversations(agent, "one", (fault) =>
+          ok({
+            ...this.#describeInstance(agent, instance(), true),
+            ...(fault === "malformed" && { state: undefined }),
+          }),
+        );
       case "GET agents :agent instances :item events": {
         const { items, next_cursor } = page(instance().events, url, 500);
         // L4 confirmed Sent returns an integer cursor matching the last event's id.
@@ -945,27 +962,54 @@ export class SentStub {
     };
   }
 
-  async #listInstances(
+  /** Records the read, and gives it the fault that applies to it. */
+  async #readConversations(
+    agent: Agent,
+    read: ConversationRead,
+    answer: (fault: Faults["reads"]) => Response,
+  ): Promise<Response> {
+    this.conversationReads.push({ agentId: agent.id, read });
+    const { reads, only } = this.faults;
+    const fault = !only || only === read ? reads : undefined;
+    if (fault === "error") throw new HttpError(503, "SERVICE_001", "Try again");
+    if (fault === "hang") return new Promise(() => {});
+    return answer(fault);
+  }
+
+  #visible(agent: Agent, fault: Faults["reads"]): Instance[] {
+    const { hidden } = this.faults;
+    return agent.instances.filter(
+      (i) => fault !== "stale" || !hidden.has(i.id),
+    );
+  }
+
+  /** Null before the first conversation, as seen live. */
+  #counts(agent: Agent, fault: Faults["reads"]): Json | null {
+    const all = this.#visible(agent, fault);
+    if (all.length === 0) return null;
+    const counts = { pending: 0, active: 0, waiting: 0, ended: 0 };
+    for (const { state } of all) counts[state] += 1;
+    return { ...counts, total: all.length };
+  }
+
+  #listInstances(
     agent: Agent,
     url: URL,
     ok: (data: unknown) => Response,
   ): Promise<Response> {
-    const state = url.searchParams.get("state");
-    this.listQueries.push({ agentId: agent.id, state });
-    const { list, listState, hidden } = this.faults;
-    const fault = !listState || listState === state ? list : undefined;
-    if (fault === "error") throw new HttpError(503, "SERVICE_001", "Try again");
-    if (fault === "hang") return new Promise(() => {});
-    const all = agent.instances.filter(
-      (i) =>
-        (fault !== "stale" || !hidden.has(i.id)) &&
-        (!state || i.state === state),
-    );
-    const { items: found, next_cursor } = page(all, url, 200);
-    const items = found.map((i) => this.#describeInstance(agent, i));
-    if (fault === "malformed")
-      return ok({ items: items.map((i) => ({ ...i, contact_id: undefined })) });
-    return ok({ items, next_cursor });
+    return this.#readConversations(agent, "list", (fault) => {
+      const state = url.searchParams.get("state");
+      const all = this.#visible(agent, fault).filter(
+        (i) => !state || i.state === state,
+      );
+      const { items: found, next_cursor } = page(all, url, 200);
+      const items = found.map((i) => this.#describeInstance(agent, i));
+      if (fault === "malformed")
+        return ok({
+          items: items.map((i) => ({ ...i, contact_id: undefined })),
+        });
+      return ok({ items, next_cursor });
+    });
   }
 
   // Turns ----------------------------------------------------------------

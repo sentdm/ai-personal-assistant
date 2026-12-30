@@ -173,7 +173,7 @@ export class World {
   reset(): void {
     this.#turns = [];
     Object.assign(this.stub.faults, noFaults());
-    this.stub.listQueries.length = 0;
+    this.stub.conversationReads.length = 0;
     this.google.faults.length = 0;
     this.pages.clear();
   }

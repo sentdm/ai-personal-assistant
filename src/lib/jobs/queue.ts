@@ -6,6 +6,8 @@ import { jobs } from "@/lib/db/schema";
 /** What each kind of job carries. IDs and times only: this table isn't tenant-protected. */
 export interface JobPayloads {
   stop_instance: { connectionId: string; agentId: string; instanceId: string };
+  /** Find out who is connected, when the owner check couldn't. */
+  sort_conversations: { connectionId: string };
   execute_action: { connectionId: string; actionId: string };
   report_action: { connectionId: string; actionId: string };
   fire_reminder: { connectionId: string; reminderId: string; at: string };
@@ -95,6 +97,22 @@ export async function enqueueStop(
     runAt: now,
     dedupeKey: `stop:${instanceId}`,
     ...options,
+  });
+}
+
+/** Stop everyone but the owner, and find the owner's conversation if we lost track of it. */
+export function enqueueSorting(
+  tx: Tx,
+  { connectionId, tenantId }: { connectionId: string; tenantId: string },
+  now: Date,
+): Promise<void> {
+  return enqueue(tx, {
+    kind: "sort_conversations",
+    tenantId,
+    payload: { connectionId },
+    runAt: now,
+    dedupeKey: `sort:${connectionId}`,
+    again: true,
   });
 }
 
