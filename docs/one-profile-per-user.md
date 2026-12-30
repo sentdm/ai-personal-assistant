@@ -66,9 +66,9 @@ If you never design agents in the dashboard, you could drop the template and sen
 
 - Whether a STOP, or Sent's limit on how often a contact is texted, carries across profiles that share a campaign.
 - Whether deleting a profile always frees its place. Sent calls that cleanup best effort and doesn't report the result, so `npm run profiles:check` shows a best and a worst case.
-- How a real phone call goes. We set up and removed a voice line live on 2026-12-30, without calling it. Sent reported the route as `agent_pending` for the 36 seconds we watched.
+- How a real phone call goes. One live agent has had its phone line since 2026-12-30, but nobody has called it yet. Sent first reported the route as `agent_pending`, and says that calls can take about an hour to follow.
 - How an agent behaves on one of these profiles over time. We have set up and removed agents on them live, but only for a short while.
-- Whether an agent that Sent paused at its spend cap resumes as documented, and whether a live agent takes an upgrade as documented. Both are tested only against our local stand-in for Sent.
+- Whether an agent that Sent paused at its spend cap resumes as documented, and whether an upgrade rolls back. Both are tested only against our local stand-in for Sent. We upgraded one live agent on 2026-12-30.
 
 ## When to choose something else
 

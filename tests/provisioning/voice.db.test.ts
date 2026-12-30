@@ -37,18 +37,23 @@ it("changes nothing when it runs again", async () => {
   expect(after.version).toEqual(version);
 });
 
-it("names the number again if Sent left its voice line out of the agent", async () => {
-  world.stub.faults.separateLine = true;
-  const person = await withVoice();
+it("gives a live agent its voice line, greeting and time limit", async () => {
+  const { sent, sentAgentId } = await withVoice();
+  const call = async () => {
+    const { channels, version } = await sent.agents.get(sentAgentId);
+    const running = await sent.agents.getVersion(sentAgentId, version!.number);
+    return { senders: channels?.sender_ids, ...running.models?.voice };
+  };
+  // Sent leaves the settings out of a deploy while there is no line.
+  expect(await call()).not.toMatchObject({ call: models.voice.call });
   await world.settle();
-  const { voice } = await person.sent.channels.list();
-  const { channels, status } = await person.sent.agents.get(person.sentAgentId);
-  expect(status).toBe("live");
-  expect(channels?.sender_ids).toContain(voice![0]!.sender_id);
+  const [line] = (await sent.channels.list()).voice!;
+  const after = await call();
+  expect(after).toMatchObject({ call: models.voice.call });
+  expect(after.senders).toContain(line!.sender_id);
 });
 
 it("doesn't start a paused agent, and says that calls aren't on", async () => {
-  world.stub.faults.separateLine = true;
   const person = await withVoice();
   world.stub.pause(person.sentAgentId);
   await expect(turnOnCalls(person.sent, person.sentAgentId)).rejects.toThrow(

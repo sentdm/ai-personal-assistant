@@ -162,8 +162,6 @@ export interface Faults {
   calls?: "error" | "late";
   /** Send no webhook when a call starts or ends. */
   quietCalls: boolean;
-  /** Leave the voice line out of a live agent until its number is named again. */
-  separateLine: boolean;
   /** Drop this many tool answers after the server has done the work. */
   dropAnswers: number;
   /** Deliver every webhook twice, with the same ID. */
@@ -194,7 +192,6 @@ export function noFaults(): Faults {
     hidden: new Set(),
     calls: undefined,
     quietCalls: false,
-    separateLine: false,
     dropAnswers: 0,
     repeatWebhooks: false,
     failStops: 0,
@@ -733,7 +730,12 @@ export class SentStub {
         if (agent.atCap)
           throw new HttpError(409, "CONFLICT_023", "Still at the spend cap");
         agent.changed = false;
-        this.#addVersion(agent, agent.definition);
+        this.#addVersion(
+          agent,
+          agent.holdsLine
+            ? agent.definition
+            : withoutCallSettings(agent.definition),
+        );
         this.#setStatus(agent, "live");
         return ok(this.#describe(agent));
       case "POST agents :agent mcp-servers":
@@ -832,7 +834,8 @@ export class SentStub {
         agentId: agent_id === undefined ? (known?.agentId ?? null) : agent_id,
         active: status ? status === "ACTIVE" : true,
       };
-      if (agent && !this.faults.separateLine) agent.holdsLine = true;
+      // Seen live on 2026-12-30: a live agent has to name its number again instead.
+      if (agent?.status === "draft") agent.holdsLine = true;
     }
     return ok(describeVoice(sender), path ? 200 : 201);
   }
@@ -1385,6 +1388,17 @@ function numberedPage<T>(all: readonly T[], url: URL) {
   return {
     items: all.slice(start, start + size),
     has_more: start + size < all.length,
+  };
+}
+
+/** Seen live on 2026-12-30: a deploy leaves these out while the agent has no voice line. */
+function withoutCallSettings(definition: Json): Json {
+  const models = definition.models as { voice?: Json } | undefined;
+  if (!models?.voice) return definition;
+  const call = { greeting: null, max_call_seconds: 3600 };
+  return {
+    ...definition,
+    models: { ...models, voice: { ...models.voice, call } },
   };
 }
 

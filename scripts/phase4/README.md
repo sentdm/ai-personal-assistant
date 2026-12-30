@@ -76,7 +76,7 @@ npm run agents:upgrade -- --tag 2027-01-reminders --rollback --live   # back to 
 
 Deploy the server first and run this from the same commit, because Sent can only grant tools that the server already offers. It doesn't use the organization's key.
 
-An agent from before phone calls also gets its number set up for them. Sent took 22 seconds for that on 2026-12-30, so allow about a minute per agent. A rollback turns calls off again for an agent that didn't have them.
+An agent from before phone calls also gets its number set up for them, in a second deploy. The first live run took 27 seconds for one agent. A rollback turns calls off again for an agent that didn't have them.
 
 Each agent gets everything in one new version, and only after Sent reads the draft back as we sent it. You can stop it at any time and run it again. It skips agents that aren't live, because a deploy would also resume a paused one. A tag stands for one set of contents, so a new change needs a new tag.
 

@@ -103,7 +103,7 @@ Caller ID can be faked, and Sent doesn't tell a tool whether the request came fr
 
 A call from any other number never gets the tools, and they stay locked for texts too until that call ends. Calls end after 15 minutes, are billed by the minute and count toward the agent's `$10` monthly cap.
 
-**What this doesn't cover:** Sent gives the model the recent conversation at the start of a call. Only the instructions in [`config/agent-v1/`](./config/agent-v1/) keep it from repeating that before the code arrives. Sent also hasn't connected a real call to this app yet. We set up and removed the voice line live on 2026-12-30, and tested the rest against the local stand-in.
+**What this doesn't cover:** Sent gives the model the recent conversation at the start of a call. Only the instructions in [`config/agent-v1/`](./config/agent-v1/) keep it from repeating that before the code arrives. And nobody has made a real call to this app yet. A live agent has had its phone line since 2026-12-30. The calls themselves are tested only against the local stand-in.
 
 To take texts only, remove `voice` from `MODELS` in `src/lib/provisioning/agent-definition.ts` and the "Phone calls" section from `config/agent-v1/goal.md`.
 
@@ -175,7 +175,7 @@ npm run agents:upgrade -- --tag <new-tag> --canary 2 --live   # the 2 oldest age
 npm run agents:upgrade -- --tag <new-tag> --all --live        # everyone else
 ```
 
-It has run only against the local stub so far, so start with `--canary 1` and text that agent before the rest.
+We have run it live on one agent, on 2026-12-30. Rolling back has run only against the local stand-in. Start with `--canary 1` and text that agent before the rest.
 
 **Upgrading from the number-pool version?** Delete every account with the old version first. The migration refuses to run while anyone is still on the shared profile.
 

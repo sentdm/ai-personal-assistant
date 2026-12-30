@@ -34,7 +34,9 @@ void withProfiles(async ({ db, vault, connect, now }) => {
     values.canary === undefined ? undefined : Number(values.canary);
   if (!tag || tag.length > 60)
     throw new Error("Give --tag, a name of up to 60 characters.");
-  if ([canary !== undefined, all, rollback].filter(Boolean).length !== 1)
+  const choices = [canary !== undefined, all, rollback].filter(Boolean).length;
+  // Counting needs none of them.
+  if (choices > 1 || (live && choices === 0))
     throw new Error("Give one of --canary <n>, --all or --rollback.");
   if (canary !== undefined && !(Number.isInteger(canary) && canary > 0))
     throw new Error("--canary is how many agents should run the release.");

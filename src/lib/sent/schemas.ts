@@ -199,7 +199,9 @@ export const agentConfigSchema = z.looseObject({
         .looseObject({ provider: text, model: text, key_source: text })
         .nullish(),
       /** Sent adds one of its own to a draft that has none. */
-      voice: z.looseObject({ provider: text, model: text }).nullish(),
+      voice: z
+        .looseObject({ provider: text, model: text, call: z.unknown() })
+        .nullish(),
     })
     .nullish(),
   connected_mcp_servers: connectedServers,

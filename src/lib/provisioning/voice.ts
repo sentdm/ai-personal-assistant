@@ -7,6 +7,7 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 import type { SentClient } from "@/lib/sent/client";
 import type { Channels } from "@/lib/sent/schemas";
+import { holds } from "./agent-definition";
 
 /** Moving a number, or stopping an agent that has one. Shorter than a job's lease. */
 export const VOICE_TIMEOUT_MS = 45_000;
@@ -57,26 +58,33 @@ export async function turnOnCalls(
     else await sent.channels.addVoiceNumber({ number, agent_id }, options());
   }
 
-  // An agent answers only on lines it holds. Sent added the line by itself on 2026-12-30, and
-  // naming the number again is how it was added on 2026-12-26.
-  if (await holdsLine(sent, agentId)) return;
+  // Sent adds the line to a draft by itself, but not to a live agent. Until an agent has a line,
+  // a deploy also leaves out its greeting and time limit. Both seen live on 2026-12-30.
+  if (await isReady(sent, agentId)) return;
   await sent.agents.updateDraft(
     agentId,
     { channels: { sender_ids: [number] }, label: "calls" },
     write(),
   );
   await sent.agents.deploy(agentId, { label: "calls" }, write());
-  if (!(await holdsLine(sent, agentId)))
-    throw new Error("The agent doesn't have its voice line.");
+  if (!(await isReady(sent, agentId)))
+    throw new Error("The agent doesn't have its voice line and settings.");
 }
 
-async function holdsLine(sent: SentClient, agentId: string): Promise<boolean> {
+/** Whether the version that runs has the line, and the call settings that its draft has. */
+async function isReady(sent: SentClient, agentId: string): Promise<boolean> {
   const { line } = await readLine(sent);
-  const { status, channels } = await sent.agents.get(agentId);
+  const { status, channels, version } = await sent.agents.get(agentId);
   // Deploying would also start one that is paused.
   if (status !== "live") throw new Error(`The agent is ${status}.`);
   if (!answers(line)) throw new Error("The number doesn't go to the agent.");
-  return channels?.sender_ids?.includes(line!.sender_id ?? "") === true;
+  if (!version || !channels?.sender_ids?.includes(line!.sender_id ?? ""))
+    return false;
+  const [running, draft] = await Promise.all([
+    sent.agents.getVersion(agentId, version.number),
+    sent.agents.getDraft(agentId),
+  ]);
+  return holds(running.models?.voice?.call, draft.models?.voice?.call);
 }
 
 /** Calls to the number are declined from then on. Texts go on as before. */
