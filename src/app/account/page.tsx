@@ -12,6 +12,7 @@ import { listPendingWebApprovals } from "@/lib/approvals/web";
 import { resolveWebAccount } from "@/lib/auth/session";
 import { listTenantIntegrations } from "@/lib/composio/integrations";
 import { provisions, senderProfiles } from "@/lib/db/schema";
+import { callsReachAgent } from "@/lib/provisioning/voice";
 import { appIfReady } from "@/lib/server";
 import { AccountControls } from "./account-controls";
 
@@ -24,7 +25,10 @@ async function assistantOf(app: App, tenantId: string) {
   const [info, pending, apps] = await Promise.all([
     app.db.system(async (tx) => {
       const [profile] = await tx
-        .select({ phone: senderProfiles.phone })
+        .select({
+          phone: senderProfiles.phone,
+          sentProfileId: senderProfiles.sentProfileId,
+        })
         .from(senderProfiles)
         .where(eq(senderProfiles.tenantId, tenantId))
         .limit(1);
@@ -33,13 +37,18 @@ async function assistantOf(app: App, tenantId: string) {
         .from(provisions)
         .where(eq(provisions.tenantId, tenantId))
         .limit(1);
-      return { number: profile?.phone, ready: Boolean(setup?.finishedAt) };
+      return { ...profile, ready: Boolean(setup?.finishedAt) };
     }),
     listPendingWebApprovals(app, tenantId),
     listTenantIntegrations(app, tenantId),
   ]);
+  const { phone: number, ready, sentProfileId } = info;
   return {
-    ...info,
+    ...{ number, ready },
+    calls:
+      ready && sentProfileId
+        ? await app.sentFor(sentProfileId).then(callsReachAgent, () => false)
+        : false,
     pending: pending.length,
     apps: apps.filter((item) => item.status === "active").length,
   };
@@ -79,18 +88,22 @@ async function AccountDetails() {
                   aria-hidden="true"
                   className={`size-2 rounded-full ${assistant.ready ? "bg-sent-ok" : "bg-sent-wait"}`}
                 />
-                {assistant.ready
-                  ? "Ready for texts and calls"
-                  : "Setting up. Don’t text it yet."}
+                {!assistant.ready
+                  ? "Setting up. Don’t text it yet."
+                  : assistant.calls
+                    ? "Ready for texts and calls"
+                    : "Ready for texts. Calls can take an hour or more to start."}
               </p>
               {assistant.ready && (
                 <div className="mt-6 flex flex-wrap gap-2.5">
                   <a href={`sms:${number}`} className="btn btn-primary">
                     Text Your Assistant
                   </a>
-                  <a href={`tel:${number}`} className="btn">
-                    Call Your Assistant
-                  </a>
+                  {assistant.calls && (
+                    <a href={`tel:${number}`} className="btn">
+                      Call Your Assistant
+                    </a>
+                  )}
                 </div>
               )}
             </>

@@ -40,6 +40,21 @@ export async function answersCalls(sent: SentClient): Promise<boolean> {
   return answers((await readLine(sent)).line);
 }
 
+/**
+ * Whether calls already reach the agent. False while Sent still moves the number, and when it
+ * doesn't answer in time. On 2026-12-30 a live agent's number was still moving after an hour.
+ */
+export async function callsReachAgent(sent: SentClient): Promise<boolean> {
+  try {
+    const { voice } = await sent.channels.list({ timeoutMs: 2_000 });
+    return (voice ?? []).some(
+      (line) => line.status === "ACTIVE" && line.routes_to === "agent",
+    );
+  } catch {
+    return false;
+  }
+}
+
 /** Safe to repeat. Every step looks first at what is already done. */
 export async function turnOnCalls(
   sent: SentClient,

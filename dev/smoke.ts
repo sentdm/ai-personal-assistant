@@ -184,6 +184,10 @@ async function main(): Promise<void> {
       return page.text();
     };
     await until("the new assistant is ready", 30, async () =>
+      (await account()).includes("Ready for texts."),
+    );
+    stub.linesMoved = true;
+    await until("calls reach the new assistant", 30, async () =>
       (await account()).includes("Ready for texts and calls"),
     );
     assert.ok((await account()).includes(senderNumber));

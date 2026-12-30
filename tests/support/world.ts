@@ -171,6 +171,7 @@ export class World {
   }
 
   reset(): void {
+    this.stub.linesMoved = false;
     this.#turns = [];
     Object.assign(this.stub.faults, noFaults());
     this.stub.conversationReads.length = 0;

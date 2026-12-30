@@ -244,6 +244,8 @@ export class SentStub {
   readonly conversationReads: { agentId: string; read: ConversationRead }[] =
     [];
   readonly faults = noFaults();
+  /** Whether Sent has finished moving numbers to their agents. */
+  linesMoved = false;
   brain: Brain;
   onText?: (text: SentText) => void;
 
@@ -575,7 +577,9 @@ export class SentStub {
           ),
         },
       ],
-      voice: profile.numbers.filter((n) => n.voice).map(describeVoice),
+      voice: profile.numbers
+        .filter((n) => n.voice)
+        .map((n) => this.#describeVoice(n)),
     };
   }
 
@@ -837,7 +841,19 @@ export class SentStub {
       // Seen live on 2026-12-30: a live agent has to name its number again instead.
       if (agent?.status === "draft") agent.holdsLine = true;
     }
-    return ok(describeVoice(sender), path ? 200 : 201);
+    return ok(this.#describeVoice(sender), path ? 200 : 201);
+  }
+
+  #describeVoice({ number, voice }: SenderNumber): Json {
+    const bound = this.linesMoved ? "agent" : "agent_pending";
+    return {
+      ...{ sender_id: voice!.senderId, number, callback_url: null },
+      status: voice!.active ? "ACTIVE" : "INACTIVE",
+      // Sent names the agent by another ID here than everywhere else.
+      agent_id: voice!.agentId && `agent_${voice!.senderId}`,
+      // It still said "pending" an hour after a number was moved.
+      routes_to: voice!.agentId ? bound : "none",
+    };
   }
 
   #listCalls(own: readonly Readonly<Agent>[], url: URL): Response {
@@ -1401,15 +1417,6 @@ function withoutCallSettings(definition: Json): Json {
     models: { ...models, voice: { ...models.voice, call } },
   };
 }
-
-const describeVoice = ({ number, voice }: SenderNumber): Json => ({
-  ...{ sender_id: voice!.senderId, number, callback_url: null },
-  status: voice!.active ? "ACTIVE" : "INACTIVE",
-  // Sent names the agent by another ID here than everywhere else.
-  agent_id: voice!.agentId && `agent_${voice!.senderId}`,
-  // It still said "pending" 36 seconds after the number was moved.
-  routes_to: voice!.agentId ? "agent_pending" : "none",
-});
 
 const describeServer = ({ id, name, url, status, tools }: McpServer): Json => ({
   ...{ id, name, url, status, tools },

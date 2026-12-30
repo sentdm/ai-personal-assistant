@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import { loadAgentDefinition } from "@/lib/provisioning/agent-definition";
 import { teardownTenant } from "@/lib/provisioning/teardown";
-import { turnOnCalls } from "@/lib/provisioning/voice";
+import { callsReachAgent, turnOnCalls } from "@/lib/provisioning/voice";
 import { newPhone, setUpWorld, type Person } from "../support/world";
 
 const world = setUpWorld();
@@ -21,6 +21,15 @@ it("lets every new agent take calls soon after it is live", async () => {
   expect(picksUp(person)).toBe(false);
   expect(await person.text("Hi")).toEqual(["ok"]);
   expect(picksUp(person)).toBe(true);
+});
+
+it("doesn't promise calls while Sent still moves the number", async () => {
+  const { sent } = await withVoice();
+  expect(await callsReachAgent(sent)).toBe(false);
+  await world.settle();
+  expect(await callsReachAgent(sent)).toBe(false);
+  world.stub.linesMoved = true;
+  expect(await callsReachAgent(sent)).toBe(true);
 });
 
 it("limits what a call can cost", () => {

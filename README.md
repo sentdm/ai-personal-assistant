@@ -93,7 +93,7 @@ Use `--as sam` for a second user, or `--as stranger` to text Maya's assistant fr
 
 ## Phone calls
 
-Signup turns calls on by itself, in a job of its own, so texts work while Sent sets up the line. Sent says that calls follow within about an hour. The account page tells the user when the number takes them.
+Signup turns calls on by itself, in a job of its own, so texts work while Sent sets up the line. Sent says that calls follow within about an hour. Our first live number took longer. The account page asks Sent, and offers a call button only once calls reach the agent.
 
 Caller ID can be faked, and Sent doesn't tell a tool whether the request came from a call. So during a call:
 
