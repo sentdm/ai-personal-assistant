@@ -36,7 +36,9 @@ export const DEPLOY_URL = `https://vercel.com/new/clone?${Object.entries({
   "demo-title": SITE.name,
   "demo-description": SITE.description,
   "demo-url": DEMO_ORIGIN,
-  "demo-image": `${DEMO_ORIGIN}/opengraph-image.png`,
+  // Vercel's page refuses images from most hosts, this app's own included. GitHub's are fine.
+  "demo-image":
+    "https://raw.githubusercontent.com/sentdm/ai-personal-assistant/main/src/app/opengraph-image.png",
 })
   .map(([name, value]) => `${name}=${encodeURIComponent(value)}`)
   .join("&")}`;
