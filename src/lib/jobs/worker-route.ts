@@ -3,7 +3,10 @@ import { timingSafeEqual } from "node:crypto";
 import type { App } from "@/lib/app";
 import { getEnv } from "@/lib/env";
 import { readOpsSummary } from "@/lib/ops/alerts";
-import { checkWaitingProfiles } from "@/lib/provisioning/profile-pool";
+import {
+  checkWaitingProfiles,
+  type PoolCheck,
+} from "@/lib/provisioning/profile-pool";
 import { runDueJobs } from "./run";
 
 /** Two reads each. The next run is a minute away. */
@@ -18,6 +21,14 @@ function authorized(request: Request, secret: string): boolean {
   return (
     supplied.length === expected.length && timingSafeEqual(supplied, expected)
   );
+}
+
+/** The scheduler drops this route's answer, so the log says why profiles are still waiting. */
+function logPool({ ready, waiting }: PoolCheck): void {
+  if (ready === 0 && waiting.length === 0) return;
+  const why: Record<string, number> = {};
+  for (const one of waiting) why[one.why] = (why[one.why] ?? 0) + 1;
+  console.log(JSON.stringify({ type: "pool.check", ready, waiting: why }));
 }
 
 /** Runs due background jobs and checks on new phone numbers, for Vercel Cron or an external scheduler. */
@@ -37,12 +48,14 @@ export async function handleWorkerRequest(
       { status: 401, headers: NO_STORE },
     );
   const ran = await runDueJobs(app, 100);
-  const { ready, waiting } = await checkWaitingProfiles(app, {
-    limit: PROFILES_PER_RUN,
-  });
+  const pool = await checkWaitingProfiles(app, { limit: PROFILES_PER_RUN });
+  logPool(pool);
   const ops = await readOpsSummary(app.db, app.now());
   return Response.json(
-    { ok: true, ran, pool: { ready, waiting: waiting.length }, ops },
+    {
+      ...{ ok: true, ran, ops },
+      pool: { ready: pool.ready, waiting: pool.waiting.length },
+    },
     { status: 200, headers: NO_STORE },
   );
 }

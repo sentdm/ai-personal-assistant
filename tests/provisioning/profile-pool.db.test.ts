@@ -333,7 +333,15 @@ describe("the server's check on late numbers", () => {
     const [broken] = made();
     const { apiKey } = broken!;
     Object.assign(broken!, { apiKey: "changed" });
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
     expect(await cron()).toMatchObject({ pool: { ready: 1, waiting: 1 } });
+    const logged = log.mock.calls.map(([line]) => String(line));
+    log.mockRestore();
+    expect(logged).toEqual([
+      expect.stringMatching(
+        /^\{"type":"pool\.check","ready":1,"waiting":\{"Sent refused: 401[^"]*":1\}\}$/,
+      ),
+    ]);
     Object.assign(broken!, { apiKey });
     expect(await cron()).toMatchObject({ pool: { ready: 1, waiting: 0 } });
   });
