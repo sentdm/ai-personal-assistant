@@ -1,17 +1,23 @@
 import "server-only";
 import { eq, sql } from "drizzle-orm";
 import type { App } from "@/lib/app";
+import { callsSince } from "@/lib/calls";
 import type { Tx } from "@/lib/db/client";
 import { agents } from "@/lib/db/schema";
 import { enqueueSorting } from "@/lib/jobs/queue";
-import type { Instance } from "@/lib/sent/schemas";
+import type { Instance, VoiceCall } from "@/lib/sent/schemas";
 import type { McpConnection } from "./auth";
 
 /** How long a stopped stranger's turn could still be running (L1 verified stop doesn't cancel turns). */
 export const STRANGER_COOLDOWN_MS = 5 * 60 * 1000;
 
 export type OwnerCheck =
-  | { ok: true; instanceId: string }
+  | {
+      ok: true;
+      instanceId: string;
+      /** What Sent says about recent phone calls. The caller has to check them. */
+      calls: VoiceCall[];
+    }
   | {
       ok: false;
       reason: "not_linked" | "read_failed" | "owner_not_open" | "other_contact";
@@ -79,26 +85,28 @@ export async function checkOwner(
   // Written as "not before now" so an exact-boundary or invalid timestamp still refuses.
   if (cooldown && !(cooldown.getTime() < app.now().getTime()))
     return { ok: false, reason: "other_contact" };
-  return { ok: true, instanceId: ownerInstanceId };
+  return { ok: true, instanceId: ownerInstanceId, calls: sent.calls };
 }
 
-/** How many conversations are open, and the owner's. Undefined if either is unreadable. */
+/** How many conversations are open, the owner's, and recent calls. Undefined if any is unreadable. */
 async function readConversations(
   app: App,
   { accountId, agentId }: McpConnection,
   ownerInstanceId: string,
-): Promise<{ open: number; owner: Instance } | undefined> {
+): Promise<{ open: number; owner: Instance; calls: VoiceCall[] } | undefined> {
   try {
     const sent = await app.sentFor(accountId);
     // Starts here, so a slow database doesn't use up the time Sent gets to answer.
     const signal = AbortSignal.timeout(app.limits.ownerCheckMs);
-    const [{ instances }, owner] = await Promise.all([
+    const from = callsSince(app.now()).toISOString();
+    const [{ instances }, owner, { calls, pagination }] = await Promise.all([
       sent.agents.get(agentId, { signal }),
       sent.instances.get(agentId, ownerInstanceId, { signal }),
+      sent.voiceCalls.list({ page: 1, page_size: 100, from }, { signal }),
     ]);
     // Counted this way, a state we don't know is open.
-    return instances
-      ? { open: instances.total - instances.ended, owner }
+    return instances && !pagination?.has_more
+      ? { open: instances.total - instances.ended, owner, calls }
       : undefined;
   } catch {
     return undefined;

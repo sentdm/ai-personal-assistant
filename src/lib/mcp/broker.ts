@@ -3,6 +3,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { App } from "@/lib/app";
 import { propose, type Proposal } from "@/lib/approvals/propose";
 import { audit } from "@/lib/audit";
+import { checkCalls } from "@/lib/calls";
 import { hashArguments, PolicyEngine, v1Policy } from "@/lib/instinct";
 import { emitOpsAlert } from "@/lib/ops/alerts";
 import { formatTime } from "@/lib/time";
@@ -102,7 +103,7 @@ interface Outcome {
   actionId?: string;
 }
 
-/** Owner check, then policy, then the tool. Every step has to say yes. */
+/** Owner check, then any phone call, then policy, then the tool. Every step has to say yes. */
 async function run(
   app: App,
   connection: McpConnection,
@@ -127,6 +128,19 @@ async function run(
       };
     }
     instanceId = owner.instanceId;
+    const call = await checkCalls(
+      app,
+      connection,
+      { instanceId, listed: owner.calls },
+      signal,
+    );
+    if (!call.ok)
+      return {
+        result: failure("say" in call ? call.say : REFUSED),
+        outcome: "refused",
+        reason: call.reason,
+        instanceId,
+      };
 
     const context: ToolContext = { app, connection, instanceId, signal };
     const prepared = await tool.prepare(context, args);

@@ -201,6 +201,13 @@
       "bodyFields": []
     },
     {
+      "operation": "GET /v3/voice/calls",
+      "idempotencyKey": false,
+      "profileHeader": true,
+      "data": "typed",
+      "bodyFields": []
+    },
+    {
       "operation": "GET /v3/channels/voice/{number}",
       "idempotencyKey": false,
       "profileHeader": true,

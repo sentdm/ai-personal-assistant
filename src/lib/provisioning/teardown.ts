@@ -30,6 +30,7 @@ import {
 } from "@/lib/db/schema";
 import { SentApiError } from "@/lib/sent/errors";
 import { profileOfTenant, releaseProfile } from "./profile-pool";
+import { VOICE_TIMEOUT_MS } from "./voice";
 
 export interface TeardownResult {
   tenantId: string;
@@ -42,7 +43,8 @@ export interface TeardownResult {
  * Retire one tenant cleanly in architecture-plan order:
  * 1. Immediately disable agent/tenant/user and revoke web sessions so no credential works.
  * 2. Cancel queued jobs, deny pending approvals, and delete encrypted external credentials.
- * 3. Stop and delete the Sent agent, which removes its MCP server and webhook too.
+ * 3. Stop and delete the Sent agent, which removes its MCP server and webhook too. Stopping it
+ *    also took its number off calls, when we tried that on 2026-12-30.
  * 4. Let the tenant's Sender Profile cool off. An operator script deletes it later.
  * 5. Erase private tenant data (keeping immutable audit_log rows).
  */
@@ -159,7 +161,10 @@ export async function teardownTenant(
       const { status } = await sent.agents.get(agentId);
       if (status === "live" || status === "paused") {
         await sent.agents
-          .stop(agentId, { idempotencyKey: `td-stop-${tenantId}` })
+          .stop(agentId, {
+            idempotencyKey: `td-stop-${tenantId}`,
+            timeoutMs: VOICE_TIMEOUT_MS,
+          })
           .catch(ignoreNotFound);
       }
       await sent.agents.delete(agentId).catch(ignoreNotFound);

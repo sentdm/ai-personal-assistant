@@ -14,6 +14,7 @@ import { emitOpsAlert } from "@/lib/ops/alerts";
 import { reopenOwner, sortConversations } from "@/lib/owner-conversation";
 import { isDeletionDue } from "@/lib/provisioning/profile-pool";
 import { runProvisionJob } from "@/lib/provisioning/signup";
+import { turnOnCalls } from "@/lib/provisioning/voice";
 import { fireReminder } from "@/lib/reminders";
 import { checkWake, endWake, sendWake } from "@/lib/wakes";
 import { claim, finish, type Job } from "./queue";
@@ -102,6 +103,13 @@ async function runJob(app: App, job: Job): Promise<void> {
       return fireReminder(app, job.tenantId, connection, job.payload);
     case "check_agent":
       return connection && checkAgent(app, connection, job.id, job.payload);
+    case "turn_on_calls":
+      if (connection)
+        await turnOnCalls(
+          await app.sentFor(connection.accountId),
+          connection.agentId,
+        );
+      return;
     case "reopen_owner":
       if (connection)
         await reopenOwner(app, connection, job.payload.instanceId);

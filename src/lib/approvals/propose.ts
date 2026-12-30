@@ -1,6 +1,7 @@
 import "server-only";
 import { and, desc, eq, gt, inArray, isNull, or, sql } from "drizzle-orm";
 import type { App } from "@/lib/app";
+import type { Tx } from "@/lib/db/client";
 import { actions, approvals, receipts } from "@/lib/db/schema";
 import { ApprovalService } from "@/lib/instinct";
 import type { McpConnection } from "@/lib/mcp/auth";
@@ -74,40 +75,45 @@ export async function propose(
         expiresAt: same.approval.expiresAt,
       };
 
-    const id = crypto.randomUUID();
-    await tx.insert(actions).values({
-      id,
-      tenantId,
-      tool: tool.name,
-      args,
-      argsHash,
-      summary: prepared.summary,
-      target: prepared.target,
-      targetVersion: prepared.targetVersion,
-      createdAt: now,
-      updatedAt: now,
-    });
-    const service = new ApprovalService(approvalRepository(tx), {
-      now: () => now,
-    });
-    const approval = await service.create({
-      id,
-      tenantId,
-      instanceId,
+    return saveProposal(tx, {
+      ...{ tenantId, instanceId, now, args, argsHash, prepared },
       toolName: tool.name,
-      argsHash,
-      summary: prepared.summary,
-      capabilities: prepared.capabilities,
     });
-    // No signed-in page exists yet, so an action that needs one can't be approved at all.
-    if (approval.method !== "reply_code")
-      throw new Error("This action needs a signed-in approval page.");
-    return {
-      actionId: id,
-      status: "pending",
-      code: approval.code,
-      summary: approval.summary,
-      expiresAt: approval.expiresAt,
-    };
   });
+}
+
+/** Save a new action with a code of its own. The caller has looked for the same one first. */
+export async function saveProposal(
+  tx: Tx,
+  request: {
+    tenantId: string;
+    instanceId: string;
+    now: Date;
+    toolName: string;
+    args: unknown;
+    argsHash: string;
+    prepared: Prepared;
+  },
+): Promise<Proposal> {
+  const { tenantId, instanceId, now, toolName, args, argsHash } = request;
+  const { summary, capabilities, target, targetVersion } = request.prepared;
+  const id = crypto.randomUUID();
+  await tx.insert(actions).values({
+    ...{ id, tenantId, tool: toolName, args, argsHash, summary },
+    ...{ target, targetVersion, createdAt: now, updatedAt: now },
+  });
+  const service = new ApprovalService(approvalRepository(tx), {
+    now: () => now,
+  });
+  const approval = await service.create({
+    ...{ id, tenantId, instanceId, toolName, argsHash },
+    ...{ summary, capabilities },
+  });
+  // No signed-in page exists yet, so an action that needs one can't be approved at all.
+  if (approval.method !== "reply_code")
+    throw new Error("This action needs a signed-in approval page.");
+  return {
+    ...{ actionId: id, status: "pending", summary },
+    ...{ code: approval.code, expiresAt: approval.expiresAt },
+  };
 }

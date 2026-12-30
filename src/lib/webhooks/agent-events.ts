@@ -3,6 +3,7 @@ import { eq } from "drizzle-orm";
 import { z } from "zod";
 import { enqueueAgentCheck } from "@/lib/agent-health";
 import type { App } from "@/lib/app";
+import { endCall, recordCall } from "@/lib/calls";
 import { settleReply } from "@/lib/approvals/settle";
 import { consentKeyword, recordOptIn, recordOptOut } from "@/lib/consent";
 import type { Tx } from "@/lib/db/client";
@@ -96,6 +97,8 @@ const activitySchema = z.looseObject({
   contact_id: z.string().nullish(),
   data: z.looseObject({
     kind: z.string().nullish(),
+    /** The phone call that started or ended. */
+    call_id: z.string().nullish(),
     /** Why a conversation ended. */
     outcome: z.string().nullish(),
     started_at: z.string().nullish(),
@@ -157,20 +160,44 @@ async function store(
   });
 }
 
-/** A conversation that ended was a stranger's, or it was the owner's and they need a new one. */
+/**
+ * A phone call started or ended, or a conversation did. One that ended was a stranger's, or it
+ * was the owner's and they need a new one.
+ */
 async function activity(
   app: App,
   tx: Tx,
-  { agent, active }: AgentRow,
+  { agent, user, active }: AgentRow,
   event: SentEvent,
   instanceId: string,
 ): Promise<void> {
   const parsed = activitySchema.safeParse(event.payload);
-  if (!parsed.success || parsed.data.data.kind !== "ended") return;
-  const { contact_id, data } = parsed.data;
+  const { contact_id, data } = parsed.data ?? {};
+  if (!data || !["calling", "call_ended", "ended"].includes(data.kind ?? ""))
+    return;
+  const now = app.now();
+  const { id: connectionId, tenantId, sentAgentId: agentId } = agent;
   const current = instanceId === agent.ownerInstanceId;
   const isOwner = contact_id ? contact_id === agent.ownerContactId : current;
-  if (!isOwner) return recordStrangerCooldown(tx, agent.id, app.now());
+  if (!isOwner) {
+    await recordStrangerCooldown(tx, connectionId, now);
+    // A caller sends no text, so nothing else would stop them.
+    if (data.kind === "calling" && !current)
+      await enqueueStop(
+        tx,
+        { connectionId, tenantId, agentId },
+        instanceId,
+        now,
+      );
+    return;
+  }
+  if (data.kind !== "ended") {
+    if (!data.call_id) return;
+    const call = { tenantId, instanceId, callId: data.call_id, now };
+    const save = data.kind === "calling" ? recordCall : endCall;
+    await save(tx, { ...call, timeZone: user.timeZone });
+    return;
+  }
   if (data.outcome === "opted_out")
     return recordOptOut(tx, agent.tenantId, timeOf(event, app));
   if (!current || !active) return;

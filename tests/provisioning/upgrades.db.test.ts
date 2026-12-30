@@ -191,7 +191,7 @@ it("releases what signup gives a new agent, under one tag for one content", asyn
   await addPerson("Golf");
   const definition = (await currentRelease(world.app))!;
   expect(definition).toEqual({
-    ...{ ...loadAgentDefinition(TOOLS), tools: ALL_TOOLS },
+    ...{ ...loadAgentDefinition(TOOLS), tools: ALL_TOOLS, calls: true },
   });
   const input = { versionTag: "one-tag", definition };
   const first = await createAgentRelease(world.app.db, input);
@@ -199,4 +199,42 @@ it("releases what signup gives a new agent, under one tag for one content", asyn
   await expect(
     createAgentRelease(world.app.db, { ...input, definition: v2() }),
   ).rejects.toThrow(/Choose a new tag/);
+});
+
+it("turns calls on for an agent from before they existed, and off again in a rollback", async () => {
+  const person = await addPerson("Golf");
+  const { models } = loadAgentDefinition(TOOLS);
+  const { sent, sentAgentId } = person;
+  const picksUp = () => {
+    const call = world.stub.receiveCall(sentAgentId, person.phone);
+    call?.hangUp();
+    return call !== undefined;
+  };
+  const voice = async () => {
+    const { version } = await sent.agents.get(sentAgentId);
+    const config = await sent.agents.getVersion(sentAgentId, version!.number);
+    return config.models?.voice?.model;
+  };
+  expect(picksUp()).toBe(false);
+
+  const id = await release(v2({ models, calls: true }));
+  expect(await rolloutRelease(world.app, id)).toMatchObject({ failed: [] });
+  expect(picksUp()).toBe(true);
+  expect(await voice()).toBe(models.voice.model);
+
+  expect(await rollbackRelease(world.app, id)).toMatchObject({ failed: [] });
+  expect(picksUp()).toBe(false);
+  expect(await running(person)).toMatchObject({ goal: "The v1 goal." });
+});
+
+it("turns calls on even when nothing else is new", async () => {
+  const person = await addPerson("Hotel");
+  const same = v2();
+  await rolloutRelease(world.app, await release(same));
+  const id = await release({ ...same, calls: true });
+  expect(await rolloutRelease(world.app, id)).toMatchObject({ failed: [] });
+  expect(await running(person)).toMatchObject({ goal: "The v2 goal." });
+  expect(
+    world.stub.receiveCall(person.sentAgentId, person.phone),
+  ).toBeDefined();
 });

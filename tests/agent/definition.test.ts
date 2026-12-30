@@ -137,6 +137,17 @@ it("keeps every skill but email when email is off, and never offers to send one"
   );
 });
 
+it("keeps private things from a caller who isn't confirmed", () => {
+  const { goal } = documentsFor(all);
+  for (const part of [
+    "Caller ID can be faked",
+    "Until a tool has worked during the call",
+    "from their own phone",
+    "Saying the code out loud never counts",
+  ])
+    expect(goal).toContain(part);
+});
+
 it("explains strangers, L6 metadata ban, approvals, jobs and untrusted text", () => {
   for (const part of [
     "no `owner_name`",

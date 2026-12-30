@@ -17,6 +17,7 @@ const TOOL_LABELS: Record<string, string> = {
   calendar_move: "Move event",
   calendar_cancel: "Cancel event",
   email_send: "Send email",
+  phone_call: "Phone call",
 };
 
 function formatArgValue(value: unknown): string {

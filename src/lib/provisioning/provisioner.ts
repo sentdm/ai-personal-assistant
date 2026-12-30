@@ -19,6 +19,7 @@ import {
   users,
   workspaces,
 } from "@/lib/db/schema";
+import { enqueue } from "@/lib/jobs/queue";
 import { createMcpToken, hashMcpToken } from "@/lib/mcp/auth";
 import { connectionById } from "@/lib/mcp/connections";
 import { ownerConversation, ownerIn } from "@/lib/owner-conversation";
@@ -34,7 +35,8 @@ import {
 import type { WriteOptions } from "@/lib/sent/transport";
 import type { CreateAgentRequest } from "@/lib/sent/types";
 import { webhookSecretFor } from "@/lib/webhooks/agent-events";
-import { sameList, skillTexts, tidy } from "./agent-definition";
+import { holds, sameList, skillTexts, tidy } from "./agent-definition";
+import { smsNumbers } from "./voice";
 
 /** Sent's own default is $1,000 a month. */
 export const SPEND_CAP = {
@@ -372,13 +374,17 @@ class Provisioner {
    * could leave its own goal, skills or webhook behind.
    */
   async #checkDraft(agent: Agent, draft: AgentConfig): Promise<void> {
-    const { basics, channels, skills } = this.#agent.definition;
+    const { basics, channels, models, skills } = this.#agent.definition;
     const wrong = [
       ...(basics?.goal && tidy(draft.basics?.goal) !== tidy(basics.goal)
         ? ["goal"]
         : []),
       ...(skills && !sameList(skillTexts(draft.skills), skillTexts(skills))
         ? ["skills"]
+        : []),
+      // Sent's own voice model lets a call last an hour.
+      ...(models?.voice && !holds(draft.models?.voice, models.voice)
+        ? ["voice"]
         : []),
       ...((await this.#hasOtherWebhook(agent.id, draft)) ? ["webhooks"] : []),
       ...(["mode", "decisions"] as const).filter(
@@ -428,7 +434,7 @@ class Provisioner {
   async #openOwnerConversation(agentId: string): Promise<void> {
     const sent = this.#sent;
     const { db, now } = this.#app;
-    const { connectionId, key } = this.#row;
+    const { connectionId, key, tenantId } = this.#row;
     const connection = (await connectionById(db, connectionId))!;
     const body = await ownerConversation(this.#app, connection);
     const owner = ownerIn(
@@ -442,6 +448,14 @@ class Provisioner {
         .update(provisions)
         .set({ finishedAt: now(), webhookSecret: null, mcpToken: null })
         .where(eq(provisions.key, key));
+      if (this.#agent.definition.models?.voice)
+        await enqueue(tx, {
+          kind: "turn_on_calls",
+          tenantId,
+          payload: { connectionId },
+          runAt: now(),
+          dedupeKey: `calls:${connectionId}`,
+        });
     });
   }
 
@@ -492,9 +506,6 @@ class Provisioner {
     this.#row = row!;
   }
 }
-
-const smsNumbers = (channels: Channels) =>
-  (channels.sms ?? []).flatMap((market) => market.numbers ?? []);
 
 /**
  * Sent turns each number into several sender IDs, and lists only the SMS one with its number.

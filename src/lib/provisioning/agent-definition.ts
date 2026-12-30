@@ -8,15 +8,26 @@ import "server-only";
  */
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { MAX_CALL_SECONDS } from "@/lib/calls";
 import type { AgentDefinition, AgentSkill } from "@/lib/sent/types";
 import { TOOLS } from "@/lib/tools";
 
-/** The model every assistant uses, on Sent's own key. */
+/** The models every assistant uses for texts and for calls, on Sent's own keys. */
 const MODELS = {
   orchestrator: {
     provider: "anthropic",
     model: "claude-sonnet-5-6",
     key_source: "sent",
+  },
+  voice: {
+    ...{ provider: "openai", model: "gpt-live-1.2", voice: "marin" },
+    ...{ language: "auto", key_source: "sent" },
+    call: {
+      // Anyone who dials the number hears it, so it says nothing about whose assistant this is.
+      greeting: "Hi, this is your assistant. What can I do for you?",
+      tools: ["hangup"],
+      max_call_seconds: MAX_CALL_SECONDS,
+    },
   },
 } satisfies AgentDefinition["models"];
 
@@ -113,6 +124,23 @@ export const skillTexts = (
   (skills ?? [])
     .map((s) => JSON.stringify([s.name, tidy(s.description), tidy(s.markdown)]))
     .sort();
+
+/** Whether everything in `wanted` is in `seen`. Sent adds fields of its own. */
+export function holds(seen: unknown, wanted: unknown): boolean {
+  if (Array.isArray(wanted))
+    return (
+      Array.isArray(seen) &&
+      sameList(
+        seen.map((v) => JSON.stringify(v)).sort(),
+        wanted.map((v) => JSON.stringify(v)).sort(),
+      )
+    );
+  if (typeof wanted !== "object" || wanted === null)
+    return (seen ?? null) === (wanted ?? null);
+  return Object.entries(wanted).every(([key, value]) =>
+    holds((seen as Record<string, unknown> | null)?.[key], value),
+  );
+}
 
 export const sameList = (a: readonly string[], b: readonly string[]) =>
   JSON.stringify(a) === JSON.stringify(b);

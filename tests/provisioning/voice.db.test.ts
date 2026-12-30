@@ -1,0 +1,69 @@
+import { expect, it } from "vitest";
+import { loadAgentDefinition } from "@/lib/provisioning/agent-definition";
+import { teardownTenant } from "@/lib/provisioning/teardown";
+import { turnOnCalls } from "@/lib/provisioning/voice";
+import { newPhone, setUpWorld, type Person } from "../support/world";
+
+const world = setUpWorld();
+const { models } = loadAgentDefinition(world.app.tools);
+const withVoice = () =>
+  world.addPerson({ name: "Maya", definition: { models } });
+
+const picksUp = ({ sentAgentId }: Person) => {
+  const call = world.stub.receiveCall(sentAgentId, newPhone());
+  call?.hangUp();
+  return call !== undefined;
+};
+
+it("lets every new agent take calls soon after it is live", async () => {
+  const person = await withVoice();
+  // Texts don't wait for this.
+  expect(picksUp(person)).toBe(false);
+  expect(await person.text("Hi")).toEqual(["ok"]);
+  expect(picksUp(person)).toBe(true);
+});
+
+it("limits what a call can cost", () => {
+  expect(models.voice.call.max_call_seconds).toBeLessThanOrEqual(900);
+  expect(models.voice.call.tools).toEqual(["hangup"]);
+});
+
+it("changes nothing when it runs again", async () => {
+  const person = await withVoice();
+  await world.settle();
+  const { version } = await person.sent.agents.get(person.sentAgentId);
+  await turnOnCalls(person.sent, person.sentAgentId);
+  const after = await person.sent.agents.get(person.sentAgentId);
+  expect(after.version).toEqual(version);
+});
+
+it("names the number again if Sent left its voice line out of the agent", async () => {
+  world.stub.faults.separateLine = true;
+  const person = await withVoice();
+  await world.settle();
+  const { voice } = await person.sent.channels.list();
+  const { channels, status } = await person.sent.agents.get(person.sentAgentId);
+  expect(status).toBe("live");
+  expect(channels?.sender_ids).toContain(voice![0]!.sender_id);
+});
+
+it("doesn't start a paused agent, and says that calls aren't on", async () => {
+  world.stub.faults.separateLine = true;
+  const person = await withVoice();
+  world.stub.pause(person.sentAgentId);
+  await expect(turnOnCalls(person.sent, person.sentAgentId)).rejects.toThrow(
+    "paused",
+  );
+  expect(
+    world.stub.agents.find((a) => a.id === person.sentAgentId),
+  ).toMatchObject({ status: "paused" });
+});
+
+it("stops taking calls when the owner deletes their account", async () => {
+  const person = await withVoice();
+  await world.settle();
+  const { tenantId } = person;
+  await teardownTenant(world.app, { tenantId });
+  const { voice } = await person.sent.channels.list();
+  expect(voice![0]).toMatchObject({ routes_to: "none", agent_id: null });
+});

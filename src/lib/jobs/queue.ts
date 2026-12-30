@@ -30,6 +30,8 @@ export interface JobPayloads {
   /** `instanceId` is the owner's conversation that ended. */
   reopen_owner: { connectionId: string; instanceId: string };
   provision_agent: { provisionKey: string; appUrl: string };
+  /** Texts already work by then. */
+  turn_on_calls: { connectionId: string };
   /** `profileRowId` is ours, from `sender_profiles`. */
   profile_deletion_due: { profileRowId: string; daysOverdue: number };
 }

@@ -1,6 +1,6 @@
 import "server-only";
 /**
- * Give agents that already run a new goal, skills, model and tools, a few at a time.
+ * Give agents that already run a new goal, skills, models and tools, a few at a time.
  *
  * Signup reads config/agent-v1 once for each agent, so an agent keeps what it started with until
  * a release reaches it. All of it goes into one draft and one deploy, so an agent never runs half
@@ -18,11 +18,13 @@ import type { AgentConfig } from "@/lib/sent/schemas";
 import type { AgentDefinition } from "@/lib/sent/types";
 import { TOOLS } from "@/lib/tools";
 import {
+  holds,
   loadAgentDefinition,
   sameList,
   skillTexts,
   tidy,
 } from "./agent-definition";
+import { answersCalls, turnOffCalls, turnOnCalls } from "./voice";
 
 /** Everything a release sets. A rollback restores exactly these. */
 export interface ReleaseDefinition extends Pick<AgentDefinition, "models"> {
@@ -30,6 +32,8 @@ export interface ReleaseDefinition extends Pick<AgentDefinition, "models"> {
   skills: NonNullable<AgentDefinition["skills"]>;
   /** What the agent may call on our MCP server. */
   tools: string[];
+  /** Whether its number takes phone calls. Left out in releases from before calls existed. */
+  calls?: boolean;
 }
 
 type Upgrader = Pick<App, "db" | "sentFor" | "now">;
@@ -76,7 +80,7 @@ export async function currentRelease(
     throw new Error(
       `The server offers ${unknown.join(", ")}, which this checkout doesn't have. Use the version that is deployed.`,
     );
-  return { ...loadAgentDefinition(new Set(tools)), tools };
+  return { ...loadAgentDefinition(new Set(tools)), tools, calls: true };
 }
 
 /** Save a release under its tag. The same tag and contents give the same release again. */
@@ -281,14 +285,30 @@ async function bringTo(
   if (!onlyOffered && !sameList(offered, wanted.tools))
     throw new UpgradeError("Sent lists other tools than the release has.");
   // An earlier try may have deployed without us hearing of it.
-  if (differences(running.config, wanted).length === 0) return running.version;
+  const version =
+    differences(running.config, wanted).length === 0
+      ? running.version
+      : await deployTo(sent, running, wanted, label);
+  // After the deploy, so the first call already gets the new instructions.
+  if (wanted.calls === undefined || wanted.calls === running.calls)
+    return version;
+  if (!wanted.calls) await turnOffCalls(sent);
+  else await turnOnCalls(sent, agentId);
+  return (await api.get(agentId)).version?.number ?? version;
+}
 
-  const { tools, ...sections } = wanted;
+async function deployTo(
+  { agents: api }: SentClient,
+  { agentId, serverId }: Running,
+  wanted: ReleaseDefinition,
+  label: string,
+): Promise<number> {
+  const { basics, skills, models, tools } = wanted;
   await api.updateDraft(
     agentId,
     {
-      ...sections,
-      connected_mcp_servers: [{ server_id: running.serverId, tools }],
+      ...{ basics, skills, models },
+      connected_mcp_servers: [{ server_id: serverId, tools }],
       label,
     },
     newKey(),
@@ -322,6 +342,7 @@ async function readRunning(sent: SentClient, agentId: string) {
     version: version.number,
     serverId: server.server_id,
     config: await sent.agents.getVersion(agentId, version.number),
+    calls: await answersCalls(sent),
   };
 }
 
@@ -361,6 +382,9 @@ function differences(seen: AgentConfig, wanted: ReleaseDefinition): string[] {
       model.provider === models.orchestrator.provider)
       ? []
       : ["model"]),
+    ...(!models?.voice || holds(seen.models?.voice, models.voice)
+      ? []
+      : ["voice"]),
     ...(sameList(grantedTools(seen), [...tools].sort()) ? [] : ["tools"]),
   ];
 }
@@ -375,7 +399,7 @@ async function saveSnapshot(
   app: Upgrader,
   releaseId: string,
   agentId: string,
-  { config, version }: Running,
+  { config, version, calls }: Running,
 ): Promise<void> {
   const [saved] = await app.db.system((tx) =>
     tx
@@ -391,7 +415,7 @@ async function saveSnapshot(
   if (saved?.previous) return;
   await saveRollout(app, releaseId, agentId, {
     status: "pending",
-    previousDefinition: releaseFrom(config),
+    previousDefinition: { ...releaseFrom(config), calls },
     previousVersion: version,
   });
 }
@@ -399,7 +423,14 @@ async function saveSnapshot(
 /** The parts of a version that a release sets, in the form a draft accepts. */
 function releaseFrom(config: AgentConfig): ReleaseDefinition {
   const { goal, mode, decisions } = config.basics ?? {};
-  const { provider, model, key_source } = config.models?.orchestrator ?? {};
+  const { orchestrator, voice } = config.models ?? {};
+  const { provider, model, key_source } = orchestrator ?? {};
+  // Sent also reports IDs here, which a draft doesn't take.
+  const spoken = Object.entries(voice ?? {}).filter(([field]) =>
+    ["provider", "model", "voice", "language", "key_source", "call"].includes(
+      field,
+    ),
+  );
   return {
     // Null clears a field that wasn't set. Leaving it out would keep the release's.
     basics: {
@@ -415,6 +446,7 @@ function releaseFrom(config: AgentConfig): ReleaseDefinition {
       model && {
         models: {
           orchestrator: { provider, model, ...(key_source && { key_source }) },
+          ...(voice && { voice: Object.fromEntries(spoken) }),
         } as ReleaseDefinition["models"],
       }),
     tools: grantedTools(config),

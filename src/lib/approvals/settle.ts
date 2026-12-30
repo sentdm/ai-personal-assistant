@@ -1,6 +1,7 @@
 import "server-only";
 import { eq } from "drizzle-orm";
 import { audit } from "@/lib/audit";
+import { CALL_ACTION } from "@/lib/calls";
 import type { Tx } from "@/lib/db/client";
 import { actions } from "@/lib/db/schema";
 import { ApprovalService } from "@/lib/instinct";
@@ -33,7 +34,8 @@ export async function settleReply(
     .update(actions)
     .set({ status: approved ? "approved" : "denied", updatedAt: now })
     .where(eq(actions.id, approval.id));
-  if (approved)
+  // A yes to a phone call unlocks it at once. There is nothing to carry out.
+  if (approved && approval.toolName !== CALL_ACTION)
     await enqueue(tx, {
       kind: "execute_action",
       tenantId,

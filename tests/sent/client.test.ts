@@ -294,6 +294,11 @@ const calls: [string, unknown, (sent: SentClient) => Promise<unknown>][] = [
     (s) => s.channels.addVoiceNumber({ number: NUMBER, agent_id: "a1" }, write),
   ],
   [
+    "GET /v3/voice/calls",
+    { calls: [{ id: "c1" }], pagination: { has_more: false } },
+    (s) => s.voiceCalls.list({ page: 1, page_size: 100 }),
+  ],
+  [
     "GET /v3/channels/voice/{number}",
     voice,
     (s) => s.channels.getVoiceNumber(NUMBER),

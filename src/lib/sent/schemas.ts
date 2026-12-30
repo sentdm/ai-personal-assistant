@@ -35,6 +35,28 @@ export const addedVoiceNumberSchema = voiceNumberSchema.extend({
   callback_secret: text,
 });
 
+const callPartySchema = z.looseObject({
+  /** `number`, or `anonymous` for a caller who hid theirs. */
+  kind: text,
+  value: text,
+});
+
+export const voiceCallSchema = z.looseObject({
+  id,
+  /** INITIATED, RINGING, ANSWERED, COMPLETED, FAILED, NO_ANSWER or REJECTED. */
+  status: text,
+  from: callPartySchema.nullish(),
+  started_at: text,
+  /** Null while the call is on. */
+  ended_at: text,
+});
+
+export const voiceCallsSchema = z.looseObject({
+  /** Most recent first. */
+  calls: z.array(voiceCallSchema),
+  pagination: z.looseObject({ has_more: z.boolean().nullish() }).nullish(),
+});
+
 export const channelsSchema = z.looseObject({
   customer_id: text,
   sms: z
@@ -176,6 +198,8 @@ export const agentConfigSchema = z.looseObject({
       orchestrator: z
         .looseObject({ provider: text, model: text, key_source: text })
         .nullish(),
+      /** Sent adds one of its own to a draft that has none. */
+      voice: z.looseObject({ provider: text, model: text }).nullish(),
     })
     .nullish(),
   connected_mcp_servers: connectedServers,
@@ -375,5 +399,6 @@ export type CreatedInstances = z.infer<typeof createdInstancesSchema>;
 export type Instance = z.infer<typeof instanceSchema>;
 export type Channels = z.infer<typeof channelsSchema>;
 export type VoiceNumber = z.infer<typeof voiceNumberSchema>;
+export type VoiceCall = z.infer<typeof voiceCallSchema>;
 export type CreatedWebhook = z.infer<typeof createdWebhookSchema>;
 export type McpServer = z.infer<typeof mcpServerSchema>;

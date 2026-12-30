@@ -217,6 +217,11 @@ export interface AnswerDecisionRequest {
 
 // Channels and webhooks --------------------------------------------------
 
+export interface ListCallsQuery extends Required<PageQuery> {
+  /** ISO 8601. Only calls that started then or later. */
+  from?: string;
+}
+
 export interface AddVoiceNumberRequest extends Sandboxable {
   /** A number the account holds. Leaving it out would buy a new one, so it is required here. */
   number: string;

@@ -1,10 +1,10 @@
 /**
  * A stand-in for Sent Agents that runs on this machine and can't reach a real person.
  *
- * It copies what we observed on the real Sent. Sender Profiles, templates and versions mostly
- * follow the published contract instead. Passing against it shows our code is right, not that
- * Sent behaves this way. Where Sent's behavior is unknown, there is an option, and tests use the
- * worse case.
+ * It copies what we observed on the real Sent, including how calls are turned on. Sender Profiles,
+ * templates, versions and phone calls themselves mostly follow the published contract instead.
+ * Passing against it shows our code is right, not that Sent behaves this way. Where Sent's behavior
+ * is unknown, there is an option, and tests use the worse case.
  */
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
 
@@ -29,7 +29,8 @@ export interface ToolAnswer {
 }
 
 export interface Turn {
-  cause: "message_received" | "context_updated";
+  /** `call` is a turn while the contact is on the phone. */
+  cause: "message_received" | "context_updated" | "call";
   goal: string;
   skills: { name: string; description?: string; markdown: string }[];
   context: Json;
@@ -55,6 +56,18 @@ interface Instance {
   events: Json[];
 }
 
+/** A phone call that an agent answered. */
+interface Call {
+  id: string;
+  agentId: string;
+  instanceId: string;
+  /** Null for a caller who hid their number. */
+  from: string | null;
+  startedAt: Date;
+  endedAt: Date | null;
+  spoken: string[];
+}
+
 interface McpServer {
   id: string;
   name: string;
@@ -70,6 +83,8 @@ interface SenderNumber {
   /** One number comes back as two sender IDs. GET /v3/channels lists only the first. */
   sms: string;
   other: string;
+  /** There once calls were turned on for it. */
+  voice?: { senderId: string; agentId: string | null; active: boolean };
 }
 
 /** Its own key, number, agents and contacts. Nothing is shared with the next one. */
@@ -107,6 +122,8 @@ interface Agent {
   /** Turns that wait for a paused agent to be live again. */
   held: (() => void)[];
   changed: boolean;
+  /** Whether the voice line of its number is one of its senders. */
+  holdsLine: boolean;
   version: number;
   capUsd: number;
   capPeriod: string;
@@ -141,6 +158,12 @@ export interface Faults {
   /** If set, only this way of reading them misbehaves. */
   only?: ConversationRead;
   hidden: Set<string>;
+  /** How the list of phone calls misbehaves. `late` leaves out the ones that are still on. */
+  calls?: "error" | "late";
+  /** Send no webhook when a call starts or ends. */
+  quietCalls: boolean;
+  /** Leave the voice line out of a live agent until its number is named again. */
+  separateLine: boolean;
   /** Drop this many tool answers after the server has done the work. */
   dropAnswers: number;
   /** Deliver every webhook twice, with the same ID. */
@@ -169,6 +192,9 @@ export function noFaults(): Faults {
     reads: undefined,
     only: undefined,
     hidden: new Set(),
+    calls: undefined,
+    quietCalls: false,
+    separateLine: false,
     dropAnswers: 0,
     repeatWebhooks: false,
     failStops: 0,
@@ -228,6 +254,7 @@ export class SentStub {
   readonly #profiles: Profile[] = [];
   readonly #templates: Template[] = [];
   readonly #agents = new Map<string, Agent>();
+  readonly #calls: Call[] = [];
   readonly #replays = new Map<string, { text: string; response: Response }>();
   readonly #running = new Set<Promise<unknown>>();
   #sequence = 0;
@@ -320,6 +347,43 @@ export class SentStub {
       return this.#end(agent, instance, "opted_out", "system");
     instance.history.push({ from: "contact", text });
     this.#startTurn(agent, instance, "message_received");
+  }
+
+  /** Someone calls the agent's number. Undefined if nobody picks up. */
+  receiveCall(agentId: string, from: string | null) {
+    const agent = this.#agent(agentId);
+    const { voice } = this.#senderOf(agent);
+    if (agent.status !== "live" || !voice?.active || voice.agentId !== agentId)
+      return undefined;
+    // By contract, a caller nobody knows is named by their number.
+    const contactId = this.contactId(agentId, from ?? "anonymous");
+    const instance =
+      agent.instances.find(
+        (i) => i.contactId === contactId && i.state !== "ended",
+      ) ?? this.#openInstance(agent, contactId, {});
+    instance.openedBy ??= "contact";
+    const call: Call = {
+      ...{ id: `call_${randomUUID()}`, agentId, instanceId: instance.id },
+      ...{ from, startedAt: this.#now(), endedAt: null, spoken: [] },
+    };
+    this.#calls.push(call);
+    const tell = (data: Json) => {
+      if (this.faults.quietCalls) return;
+      const direction = "inbound";
+      this.#activity(agent, instance, { ...data, call_id: call.id, direction });
+    };
+    tell({ kind: "calling" });
+    return {
+      id: call.id,
+      /** What the agent said so far. */
+      spoken: call.spoken as readonly string[],
+      /** The agent does this while the caller is on the line. */
+      talk: (turn: Brain) => this.#runTurn(agent, instance, "call", turn, call),
+      hangUp: () => {
+        call.endedAt = this.#now();
+        tell({ kind: "call_ended", connected: true });
+      },
+    };
   }
 
   /** Sent pauses an agent by itself at the spend cap. Without a reason, somebody paused it. */
@@ -514,6 +578,7 @@ export class SentStub {
           ),
         },
       ],
+      voice: profile.numbers.filter((n) => n.voice).map(describeVoice),
     };
   }
 
@@ -547,6 +612,10 @@ export class SentStub {
       .join(" ");
     if (version !== "v3") throw new HttpError(404, "NOT_FOUND", "Not found");
     const own = this.agents.filter((a) => a.profileId === profile.id);
+    if (resource === "channels" && agentId === "voice")
+      return this.#voiceRoute(profile, method, section, body);
+    if (method === "GET" && resource === "voice" && agentId === "calls")
+      return this.#listCalls(own, url);
 
     switch (route) {
       case "POST agents":
@@ -616,9 +685,13 @@ export class SentStub {
           throw new HttpError(409, "CONFLICT_023", "Still at the spend cap");
         this.#setStatus(agent, "live");
         return ok(this.#describe(agent));
-      case "POST agents :agent stop":
+      case "POST agents :agent stop": {
         this.#setStatus(agent, "stopped");
+        // Seen live on 2026-12-30.
+        const { voice } = this.#senderOf(agent);
+        if (voice?.agentId === agent.id) voice.agentId = null;
         return ok(this.#describe(agent));
+      }
       case "DELETE agents :agent":
         if (agent.status === "live" || agent.status === "paused")
           throw new HttpError(409, "CONFLICT_025", "Stop the agent first");
@@ -630,6 +703,8 @@ export class SentStub {
       case "PATCH agents :agent draft":
         Object.assign(agent.definition, body);
         agent.changed = true;
+        if (body.channels && this.#senderOf(agent).voice)
+          agent.holdsLine = true;
         return ok(this.#describe(agent));
       case "PATCH agents :agent guardrails":
         if (!this.faults.ignoreCap) {
@@ -732,6 +807,63 @@ export class SentStub {
     }
   }
 
+  /** One of a profile's own numbers, and who takes calls to it. */
+  #voiceRoute(
+    profile: Profile,
+    method: string,
+    path: string | undefined,
+    body: Json,
+  ): Response {
+    const number = path ? decodeURIComponent(path) : String(body.number);
+    const sender = profile.numbers.find((n) => n.number === number);
+    if (!sender || (path && !sender.voice))
+      throw new HttpError(404, "RESOURCE_013", "No such voice number");
+    if (method !== "GET") {
+      const { agent_id, status } = body as {
+        agent_id?: string | null;
+        status?: string;
+      };
+      if (!path && !agent_id)
+        throw new HttpError(400, "VALIDATION_001", "Name an agent");
+      const agent = agent_id ? this.#agent(agent_id, profile) : undefined;
+      const known = sender.voice;
+      sender.voice = {
+        senderId: known?.senderId ?? randomUUID(),
+        agentId: agent_id === undefined ? (known?.agentId ?? null) : agent_id,
+        active: status ? status === "ACTIVE" : true,
+      };
+      if (agent && !this.faults.separateLine) agent.holdsLine = true;
+    }
+    return ok(describeVoice(sender), path ? 200 : 201);
+  }
+
+  #listCalls(own: readonly Readonly<Agent>[], url: URL): Response {
+    const { calls: fault } = this.faults;
+    if (fault === "error") throw new HttpError(503, "SERVICE_001", "Try again");
+    const since = new Date(url.searchParams.get("from") ?? 0);
+    const found = this.#calls
+      .filter((c) => own.some((a) => a.id === c.agentId))
+      .filter((c) => c.startedAt >= since)
+      .filter((c) => fault !== "late" || c.endedAt)
+      .toReversed();
+    const { items, has_more } = numberedPage(found, url);
+    return ok({
+      calls: items.map((c) => ({
+        ...{ id: c.id, mode: "agent", direction: "inbound" },
+        from: { kind: c.from ? "number" : "anonymous", value: c.from },
+        status: c.endedAt ? "COMPLETED" : "ANSWERED",
+        started_at: c.startedAt.toISOString(),
+        ended_at: c.endedAt?.toISOString() ?? null,
+      })),
+      pagination: { has_more },
+    });
+  }
+
+  #senderOf(agent: Agent): SenderNumber {
+    const { numbers } = this.profile(agent.profileId);
+    return numbers.find((n) => n.number === agent.number)!;
+  }
+
   /** From now on the agent runs this, with the tools it names. */
   #addVersion(agent: Agent, definition: Json): void {
     agent.version += 1;
@@ -814,7 +946,10 @@ export class SentStub {
         ...channels,
         sender_ids: this.profile(agent.profileId)
           .numbers.filter((n) => wanted.includes(n.number))
-          .flatMap(({ sms, other }) => [sms, other]),
+          .flatMap(({ sms, other, voice }) => [
+            ...[sms, other],
+            ...(voice && agent.holdsLine ? [voice.senderId] : []),
+          ]),
       }
     );
   }
@@ -835,6 +970,7 @@ export class SentStub {
       atCap: false,
       held: [],
       changed: true,
+      holdsLine: false,
       version: 0,
       capUsd: 1000,
       capPeriod: "monthly",
@@ -1025,13 +1161,15 @@ export class SentStub {
     agent: Agent,
     instance: Instance,
     cause: Turn["cause"],
+    brain: Brain = this.brain,
+    call?: Call,
   ): Promise<void> {
     const turnId = randomUUID();
     const stopped = () =>
       instance.state === "ended" && !this.faults.turnsSurviveStop;
     let texts = 0;
     if (instance.state !== "ended") instance.state = "active";
-    await this.brain({
+    await brain({
       cause,
       goal: String((agent.definition.basics as Json)?.goal ?? ""),
       skills: (agent.definition.skills as Turn["skills"]) ?? [],
@@ -1052,6 +1190,7 @@ export class SentStub {
       },
       say: async (text) => {
         if (stopped()) throw new Error("The turn was cancelled.");
+        if (call) return void call.spoken.push(text);
         texts += 1;
         instance.history.push({ from: "agent", text });
         const to = [...this.profile(agent.profileId).contacts].find(
@@ -1248,6 +1387,15 @@ function numberedPage<T>(all: readonly T[], url: URL) {
     has_more: start + size < all.length,
   };
 }
+
+const describeVoice = ({ number, voice }: SenderNumber): Json => ({
+  ...{ sender_id: voice!.senderId, number, callback_url: null },
+  status: voice!.active ? "ACTIVE" : "INACTIVE",
+  // Sent names the agent by another ID here than everywhere else.
+  agent_id: voice!.agentId && `agent_${voice!.senderId}`,
+  // It still said "pending" 36 seconds after the number was moved.
+  routes_to: voice!.agentId ? "agent_pending" : "none",
+});
 
 const describeServer = ({ id, name, url, status, tools }: McpServer): Json => ({
   ...{ id, name, url, status, tools },

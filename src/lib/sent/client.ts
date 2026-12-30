@@ -26,6 +26,7 @@ import {
   senderProfileSchema,
   senderProfilesSchema,
   sentTextSchema,
+  voiceCallsSchema,
   voiceNumberSchema,
   webhooksSchema,
 } from "./schemas";
@@ -47,6 +48,7 @@ import type {
   CreateWebhookRequest,
   CursorQuery,
   GrantToolsRequest,
+  ListCallsQuery,
   ListDecisionsQuery,
   ListInstancesQuery,
   PageQuery,
@@ -526,6 +528,17 @@ export class SentClient {
         method: "PATCH",
         path: `/v3/channels/voice/${pathId(number)}`,
         body,
+      }),
+  };
+
+  readonly voiceCalls = {
+    /** Phone calls to and from the profile's numbers, most recent first. */
+    list: (query: ListCallsQuery, options?: RequestOptions) =>
+      this.#transport.request(voiceCallsSchema, {
+        ...options,
+        method: "GET",
+        path: "/v3/voice/calls",
+        query: { ...query },
       }),
   };
 

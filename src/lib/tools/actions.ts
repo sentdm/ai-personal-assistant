@@ -1,7 +1,8 @@
 import "server-only";
 import { setTimeout as sleep } from "node:timers/promises";
-import { and, desc, eq, isNull } from "drizzle-orm";
+import { and, desc, eq, isNull, ne, or } from "drizzle-orm";
 import { z } from "zod";
+import { CALL_ACTION } from "@/lib/calls";
 import { actions, approvals, receipts } from "@/lib/db/schema";
 import { writtenSince } from "@/lib/mcp/receipts";
 import {
@@ -20,7 +21,12 @@ async function findAction({ app, connection }: ToolContext, id?: string) {
       .from(actions)
       .innerJoin(approvals, eq(approvals.id, actions.id))
       .leftJoin(receipts, eq(receipts.id, actions.id))
-      .where(id ? eq(actions.id, id) : undefined)
+      .where(
+        id
+          ? eq(actions.id, id)
+          : // A phone call that is over is of no interest to anyone.
+            or(ne(actions.tool, CALL_ACTION), ne(actions.status, "done")),
+      )
       .orderBy(desc(actions.createdAt))
       .limit(1),
   );
@@ -31,6 +37,8 @@ type Found = NonNullable<Awaited<ReturnType<typeof findAction>>>;
 
 /** Undefined while the owner or the worker still has something to do. */
 function ending({ action, approval, receipt }: Found, now: Date) {
+  if (action.tool === CALL_ACTION && action.status === "approved")
+    return "The owner confirmed the phone call, so the tools work until it ends.";
   switch (action.status) {
     case "done":
       return receipt?.undo

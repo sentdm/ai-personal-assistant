@@ -2,6 +2,7 @@ import "server-only";
 import { and, desc, eq, gt } from "drizzle-orm";
 import type { App } from "@/lib/app";
 import { audit } from "@/lib/audit";
+import { CALL_ACTION } from "@/lib/calls";
 import { actions, agents, approvals } from "@/lib/db/schema";
 import { enqueue } from "@/lib/jobs/queue";
 import { approvalRepository } from "./repository";
@@ -94,7 +95,8 @@ export async function decideWebApproval(
       .set({ status: nextStatus, updatedAt: now })
       .where(eq(actions.id, actionId));
 
-    if (approved) {
+    // A yes to a phone call unlocks it at once. There is nothing to carry out.
+    if (approved && settled.toolName !== CALL_ACTION) {
       await enqueue(tx, {
         kind: "execute_action",
         tenantId,
