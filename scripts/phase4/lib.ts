@@ -24,7 +24,6 @@ export async function withOperator(
       {
         ...{ db, vault, org, connect },
         now: () => new Date(),
-        wait: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
         log: (line) => console.log(line),
         protectedNumbers: env.SENT_PROTECTED_NUMBERS ?? [],
       },

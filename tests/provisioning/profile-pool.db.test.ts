@@ -1,9 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { senderProfiles } from "@/lib/db/schema";
+import { handleWorkerRequest } from "@/lib/jobs/worker-route";
 import { ProfileKeyError } from "@/lib/profile-clients";
 import {
+  checkWaitingProfiles,
   COOLING_OFF_MS,
   profileKeyFor,
   releaseProfile,
@@ -21,6 +23,13 @@ import {
 } from "../../scripts/phase4/pool";
 import { setUpWorld } from "../support/world";
 
+/** Set before anything reads the environment, which is read once. */
+const { CRON_SECRET } = vi.hoisted(() => {
+  const CRON_SECRET = "only-for-this-test";
+  Object.assign(process.env, { CRON_SECRET });
+  return { CRON_SECRET };
+});
+
 const world = setUpWorld();
 const { stub } = world;
 const HOUR = 60 * 60 * 1000;
@@ -33,7 +42,6 @@ const operator = (change: Partial<Operator> = {}): Operator => ({
   org: world.client(stub.orgKey),
   connect: (key) => world.client(key),
   now: () => world.now,
-  wait: async (ms) => world.pass(ms),
   log: (line) => lines.push(line),
   protectedNumbers: [PROTECTED_NUMBER],
   ...change,
@@ -42,8 +50,8 @@ const config = () => ({
   campaignId: stub.campaigns[0]?.id,
   templateId: world.app.agentTemplateId,
 });
-const fill = (count: number, change?: Partial<Operator>, waitMs = 60_000) =>
-  fillPool(operator(change), { ...config(), count, waitMs });
+const fill = (count: number, change?: Partial<Operator>) =>
+  fillPool(operator(change), { ...config(), count });
 
 /** The organization's client, with creates that go through `send`. */
 const orgWith = (
@@ -164,7 +172,7 @@ describe("the check before filling", () => {
     ],
   ])("stops the fill when %s", async (_, change, reason) => {
     const options = {
-      ...{ ...config(), ...change(), count: 1, waitMs: 0 },
+      ...{ ...config(), ...change(), count: 1 },
     };
     await expect(fillPool(operator(), options)).rejects.toThrow(reason);
     expect(made()).toHaveLength(0);
@@ -208,16 +216,23 @@ describe("filling the pool", () => {
     await expect(fill(1)).rejects.toThrow(/room for 0 more/);
   });
 
-  it("waits for a number, and carries on later without buying more", async () => {
+  it("leaves a number that is late to the server, and doesn't buy another", async () => {
     stub.faults.numberReads = 3;
-    const { ready, waiting } = await fill(1, {}, 0);
+    const { ready, waiting } = await fill(1);
     expect(ready).toBe(0);
     expect(waiting).toEqual([
       { rowId: expect.any(String), why: "Its number is PROVISIONING." },
     ]);
     expect(await statuses()).toEqual(["provisioning"]);
-    expect(await fill(1)).toEqual({ ready: 1, waiting: [] });
+    expect(await fill(1)).toMatchObject({ ready: 0 });
     expect(made()).toHaveLength(1);
+    // The server has no organization key, only this profile's own.
+    expect(await checkWaitingProfiles(world.app)).toMatchObject({ ready: 0 });
+    expect(await checkWaitingProfiles(world.app)).toEqual({
+      ...{ ready: 1, waiting: [] },
+    });
+    expect(await statuses()).toEqual(["available"]);
+    expect((await rows())[0]!.phone).toBe(made()[0]!.numbers[0]!.number);
   });
 
   it("gets the key back after a lost answer, and doesn't buy a second number", async () => {
@@ -272,20 +287,16 @@ describe("filling the pool", () => {
 
   it("keeps back a profile that isn't safe to hand out", async () => {
     stub.faults.numberReads = 1;
-    await fill(3, {}, 0);
+    await fill(3);
     const [extra, protectedOne, swapped] = made();
     stub.addNumber(extra!.id);
     protectedOne!.numbers[0]!.number = PROTECTED_NUMBER;
     stub.faults.numberReads = 0;
     const somebody = await world.addPerson({ name: "Maya" });
     const { apiKey } = stub.profile(somebody.accountId);
-    const { ready, waiting } = await fill(
-      3,
-      {
-        connect: (key) => world.client(key === swapped!.apiKey ? apiKey : key),
-      },
-      0,
-    );
+    const { ready, waiting } = await fill(3, {
+      connect: (key) => world.client(key === swapped!.apiKey ? apiKey : key),
+    });
     expect(ready).toBe(0);
     expect(waiting.map((w) => w.why).sort()).toEqual([
       "It has a protected number.",
@@ -293,6 +304,38 @@ describe("filling the pool", () => {
       "The key belongs to another profile.",
     ]);
     protectedOne!.numbers[0]!.number = "+19905550199";
+  });
+});
+
+describe("the server's check on late numbers", () => {
+  const cron = async () => {
+    const response = await handleWorkerRequest(
+      world.app,
+      new Request("https://app.test/api/cron/worker", {
+        headers: { authorization: `Bearer ${CRON_SECRET}` },
+      }),
+    );
+    expect(response.status).toBe(200);
+    return (await response.json()) as { pool: object };
+  };
+
+  it("runs with the scheduled jobs, on a few profiles at a time", async () => {
+    stub.faults.numberReads = 1;
+    await fill(12);
+    expect(await cron()).toMatchObject({ pool: { ready: 10, waiting: 0 } });
+    expect(await cron()).toMatchObject({ pool: { ready: 2, waiting: 0 } });
+    expect(await cron()).toMatchObject({ pool: { ready: 0, waiting: 0 } });
+  });
+
+  it("keeps the others going when Sent fails for one", async () => {
+    stub.faults.numberReads = 1;
+    await fill(2);
+    const [broken] = made();
+    const { apiKey } = broken!;
+    Object.assign(broken!, { apiKey: "changed" });
+    expect(await cron()).toMatchObject({ pool: { ready: 1, waiting: 1 } });
+    Object.assign(broken!, { apiKey });
+    expect(await cron()).toMatchObject({ pool: { ready: 1, waiting: 0 } });
   });
 });
 

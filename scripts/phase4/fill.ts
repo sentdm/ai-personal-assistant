@@ -12,18 +12,14 @@ import { campaignProblems, fillPool, readSlots } from "./pool";
 const { values } = parseArgs({
   options: {
     count: { type: "string" },
-    /** Minutes to wait for numbers. */
-    wait: { type: "string", default: "10" },
     live: { type: "boolean", default: false },
   },
 });
 
 void withOperator(async (op, config) => {
-  const [count, minutes] = [Number(values.count), Number(values.wait)];
+  const count = Number(values.count);
   if (!values.count || !Number.isInteger(count) || count < 0 || count > 49)
     throw new Error("Give --count, from 0 to 49.");
-  if (!(minutes >= 0 && minutes <= 120))
-    throw new Error("--wait is in minutes, up to 120.");
   if (!values.live) {
     const problems = await campaignProblems(op, config);
     const { free } = await readSlots(op);
@@ -38,11 +34,11 @@ void withOperator(async (op, config) => {
   console.log(
     `Encrypting profile keys with ${requireEnv("CREDENTIAL_ENCRYPTION_KEY_ID")}. The server must use the same encryption key, or nobody can ever use them.`,
   );
-  const { ready, waiting } = await fillPool(op, {
-    ...{ ...config, count, waitMs: minutes * 60_000 },
-  });
+  const { ready, waiting } = await fillPool(op, { ...config, count });
   console.log(`${ready} became ready for signup.`);
   for (const { rowId, why } of waiting) console.log(`${rowId}: ${why}`);
   if (waiting.length > 0)
-    console.log("Run `npm run profiles:fill -- --count 0 --live` later.");
+    console.log(
+      "Nothing more to do. The server asks about these every minute, and signup gets each one when its number works.",
+    );
 });

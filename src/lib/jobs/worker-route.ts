@@ -3,8 +3,11 @@ import { timingSafeEqual } from "node:crypto";
 import type { App } from "@/lib/app";
 import { getEnv } from "@/lib/env";
 import { readOpsSummary } from "@/lib/ops/alerts";
+import { checkWaitingProfiles } from "@/lib/provisioning/profile-pool";
 import { runDueJobs } from "./run";
 
+/** Two reads each. The next run is a minute away. */
+const PROFILES_PER_RUN = 10;
 const NO_STORE = { "cache-control": "no-store" };
 
 function authorized(request: Request, secret: string): boolean {
@@ -17,7 +20,7 @@ function authorized(request: Request, secret: string): boolean {
   );
 }
 
-/** Runs due background jobs for Vercel Cron or an external scheduler. */
+/** Runs due background jobs and checks on new phone numbers, for Vercel Cron or an external scheduler. */
 export async function handleWorkerRequest(
   app: App,
   request: Request,
@@ -34,9 +37,12 @@ export async function handleWorkerRequest(
       { status: 401, headers: NO_STORE },
     );
   const ran = await runDueJobs(app, 100);
+  const { ready, waiting } = await checkWaitingProfiles(app, {
+    limit: PROFILES_PER_RUN,
+  });
   const ops = await readOpsSummary(app.db, app.now());
   return Response.json(
-    { ok: true, ran, ops },
+    { ok: true, ran, pool: { ready, waiting: waiting.length }, ops },
     { status: 200, headers: NO_STORE },
   );
 }

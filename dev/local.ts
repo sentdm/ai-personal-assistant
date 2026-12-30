@@ -136,12 +136,11 @@ async function fillPoolFrom(
   const { ready } = await fillPool(
     {
       ...{ db, vault, now, connect, org: connect(stub.orgKey) },
-      wait: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
       log: () => {},
       protectedNumbers: [],
     },
     {
-      ...{ count: Object.keys(PEOPLE).length, waitMs: 0 },
+      count: Object.keys(PEOPLE).length,
       ...{ campaignId: stub.campaigns[0]!.id, templateId: agentTemplateId },
     },
   );

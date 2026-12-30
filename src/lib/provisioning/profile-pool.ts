@@ -2,12 +2,16 @@ import "server-only";
 /**
  * The pool of ready-made Sender Profiles. Each has its own key and one number, and goes to one
  * tenant. Operator scripts (scripts/phase4) create and delete them, because that takes a key the
- * server must never hold. Here they are only reserved, assigned and given up.
+ * server must never hold. Here they are checked, reserved, assigned and given up.
  */
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
+import type { App } from "@/lib/app";
 import type { Database, Tx } from "@/lib/db/client";
 import { senderProfiles, waitlist } from "@/lib/db/schema";
 import { enqueue } from "@/lib/jobs/queue";
+import type { SentClient } from "@/lib/sent/client";
+import { SentApiError } from "@/lib/sent/errors";
+import { isProtectedNumber } from "@/lib/sent/guard";
 import type { Vault } from "@/lib/vault";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -57,6 +61,103 @@ async function heldBy(tx: Tx, tenantId: string) {
     );
   return row;
 }
+
+export interface PoolCheck {
+  /** How many became ready for a tenant. */
+  ready: number;
+  waiting: { rowId: string; why: string }[];
+}
+
+/**
+ * Hand new profiles to signup once Sent has given them a number. That can take hours, so the
+ * server asks every minute, about a few at a time. Each answers for itself with its own key.
+ */
+export async function checkWaitingProfiles(
+  app: Pick<App, "db" | "sentFor">,
+  {
+    limit,
+    timeoutMs = 10_000,
+    isProtected = isProtectedNumber,
+  }: {
+    limit?: number;
+    timeoutMs?: number;
+    isProtected?: (number: string) => boolean;
+  } = {},
+): Promise<PoolCheck> {
+  const waiting = app.db.system((tx) => {
+    const rows = tx
+      .select(columns)
+      .from(senderProfiles)
+      .where(eq(senderProfiles.status, "provisioning"))
+      // One that never gets a number must not keep the others from being asked about.
+      .orderBy(sql`random()`);
+    return limit === undefined ? rows : rows.limit(limit);
+  });
+  const signal = AbortSignal.timeout(timeoutMs);
+  const result: PoolCheck = { ready: 0, waiting: [] };
+  await Promise.all(
+    (await waiting).map(async ({ id, sentProfileId }) => {
+      const found = await numberOf(app, sentProfileId!, isProtected, signal)
+        // A failed read says nothing about the profile. The next check asks again.
+        .catch((error: unknown) => ({ why: reasonOf(error) }));
+      if ("why" in found) {
+        result.waiting.push({ rowId: id, why: found.why });
+        return;
+      }
+      const updated = await app.db.system((tx) =>
+        tx
+          .update(senderProfiles)
+          .set({ status: "available", phone: found.phone })
+          .where(
+            and(
+              eq(senderProfiles.id, id),
+              eq(senderProfiles.status, "provisioning"),
+            ),
+          )
+          .returning({ id: senderProfiles.id }),
+      );
+      result.ready += updated.length;
+    }),
+  );
+  return result;
+}
+
+/** The profile's one number, once it works and the profile may run agents. */
+async function numberOf(
+  app: Pick<App, "sentFor">,
+  sentProfileId: string,
+  isProtected: (number: string) => boolean,
+  signal: AbortSignal,
+): Promise<{ phone: string } | { why: string }> {
+  const sent: SentClient = await app.sentFor(sentProfileId);
+  const channels = await sent.channels.list({ signal });
+  // One wrong key here would set up an agent on somebody else's account.
+  if (channels.customer_id !== sentProfileId)
+    return { why: "The key belongs to another profile." };
+  const markets = channels.sms ?? [];
+  const [only, ...others] = markets.flatMap((m) => m.numbers ?? []);
+  if (only?.status !== "ACTIVE" || !only.sender_value) {
+    const code = markets[0]?.reason_code ?? "";
+    return {
+      why: `Its number is ${only?.status ?? "missing"}. ${code}`.trim(),
+    };
+  }
+  if (others.length > 0) return { why: "It has more than one number." };
+  if (isProtected(only.sender_value))
+    return { why: "It has a protected number." };
+  const { ready, account_items } = await sent.agents.getPrerequisites({
+    signal,
+  });
+  if (ready) return { phone: only.sender_value };
+  const missing = (account_items ?? []).map((i) => i.name).join(", ");
+  return { why: `It can't run agents yet: ${missing}.` };
+}
+
+/** Never the message, which can quote what was sent. */
+const reasonOf = (error: unknown) =>
+  error instanceof SentApiError
+    ? `Sent refused: ${error.status} ${error.code ?? ""}`.trim()
+    : `Couldn't ask Sent: ${error instanceof Error ? error.name : "error"}.`;
 
 /**
  * Take one free profile for the tenant, or the one they already hold. Undefined means none is
@@ -169,8 +270,8 @@ export async function isDeletionDue(
 }
 
 /**
- * The key for a profile a tenant holds or has just given up. Undefined for any other, so nothing
- * on the server can act as a profile that isn't in use.
+ * The key for a profile that waits for its number, or that a tenant holds or has just given up.
+ * Undefined for any other, so nothing on the server can act as one that is free or deleted.
  */
 export async function readProfileKey(
   { db, vault }: { db: Database; vault: Vault },
@@ -183,7 +284,9 @@ export async function readProfileKey(
       .where(
         and(
           eq(senderProfiles.sentProfileId, sentProfileId),
-          inArray(senderProfiles.status, [...HELD, "cooling"]),
+          inArray(senderProfiles.status, [
+            ...["provisioning" as const, ...HELD, "cooling" as const],
+          ]),
         ),
       ),
   );

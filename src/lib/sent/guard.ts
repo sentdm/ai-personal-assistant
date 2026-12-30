@@ -33,6 +33,11 @@ function defaultProtectedResources(): ProtectedResources {
   };
 }
 
+/** Whether this number may never go to a tenant. */
+export function isProtectedNumber(number: string): boolean {
+  return defaultProtectedResources().numbers?.includes(number) ?? false;
+}
+
 /**
  * Why a request must not go out, or undefined if it may. `deletableProfileId` is the only Sender
  * Profile that may be deleted. Leave it out and none may.

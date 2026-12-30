@@ -403,7 +403,7 @@ export class SentStub {
         return new Response(null, { status: 204 });
       }
       if (method === "GET") {
-        if (profile.pendingReads > 0) profile.pendingReads -= 1;
+        this.#passTime(profile);
         return ok(this.#describeProfile(profile));
       }
     }
@@ -472,6 +472,11 @@ export class SentStub {
       { ...this.#describeProfile(profile), api_key: profile.apiKey },
       202,
     );
+  }
+
+  /** A number arrives after enough reads, so tests needn't wait for one. */
+  #passTime(profile: Profile): void {
+    if (profile.pendingReads > 0) profile.pendingReads -= 1;
   }
 
   #describeProfile(profile: Profile): Json {
@@ -552,6 +557,7 @@ export class SentStub {
           return ok({ items: this.#templatesFor(profile.id) });
         break;
       case "GET channels":
+        this.#passTime(profile);
         return ok(this.#describeChannels(profile));
       case "POST webhooks":
         return ok(this.#createWebhook(profile, body), 201);

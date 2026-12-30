@@ -43,7 +43,9 @@ npm run profiles:save-template -- --agent <agent ID> --name "Personal Assistant"
 npm run profiles:fill -- --count 1 --live
 ```
 
-Run one at a time. It waits up to 10 minutes for numbers (`--wait` changes that), and signup can use each profile once its number is `ACTIVE` and its own key works. If it stops, run the same command again: unfinished profiles count toward `--count`, so it doesn't buy more. `--count 0` only finishes what is under way.
+Run one at a time. It creates the profiles and checks each number once. A number can take hours to arrive, and you don't need to wait: the server's cron job asks about 10 waiting profiles every minute, each with its own key, and signup can use one as soon as its number is `ACTIVE`. The job's answer counts them under `pool`.
+
+If the command stops, run it again: unfinished profiles count toward `--count`, so it doesn't buy more. `--count 0` finishes creates that were cut off, and says what each waiting profile waits for.
 
 If the answer to a create is lost, run it again within 23 hours. After that the key can't be recovered, and `profiles:delete` removes that profile.
 

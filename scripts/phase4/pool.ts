@@ -8,7 +8,12 @@ import { randomUUID } from "node:crypto";
 import { and, asc, eq, isNotNull, lte, or } from "drizzle-orm";
 import type { Database } from "@/lib/db/client";
 import { senderProfiles } from "@/lib/db/schema";
-import { profileKeyFor } from "@/lib/provisioning/profile-pool";
+import { profileClients } from "@/lib/profile-clients";
+import {
+  checkWaitingProfiles,
+  profileKeyFor,
+  type PoolCheck,
+} from "@/lib/provisioning/profile-pool";
 import type { SentClient } from "@/lib/sent/client";
 import { isRefusal, SentApiError } from "@/lib/sent/errors";
 import type { SenderProfile } from "@/lib/sent/schemas";
@@ -19,7 +24,6 @@ import type { Vault } from "@/lib/vault";
 export const CAMPAIGN_NUMBERS = 49;
 /** Sent replays a stored answer for 24 hours. Leave an hour for clocks that disagree. */
 const REPLAY_MS = 23 * 60 * 60 * 1000;
-const POLL_MS = 10_000;
 
 export interface Operator {
   db: Database;
@@ -29,7 +33,6 @@ export interface Operator {
   /** Acts as one profile, with that profile's own key. */
   connect(apiKey: string): SentClient;
   now(): Date;
-  wait(ms: number): Promise<void>;
   /** From SENT_PROTECTED_NUMBERS. A profile that has one is never handed out or deleted. */
   protectedNumbers: readonly string[];
   /** Never gets a phone number or a key. */
@@ -180,22 +183,16 @@ const findByName = async (org: SentClient, rowId: string) =>
 
 // Filling ----------------------------------------------------------------
 
-export interface FillResult {
-  /** Ready for a tenant. */
-  ready: number;
-  waiting: { rowId: string; why: string }[];
-}
-
 /**
  * Bring `count` new profiles into the pool. Those an earlier run left unfinished count toward it,
  * so running the same command again doesn't buy more. Each costs money from the moment its
- * number is assigned. Run one at a time.
+ * number is assigned. Run one at a time. The server hands them to signup as their numbers arrive.
  */
 export async function fillPool(
   op: Operator,
-  options: PoolConfig & { count: number; waitMs: number },
-): Promise<FillResult> {
-  const { count, waitMs } = options;
+  options: PoolConfig & { count: number },
+): Promise<PoolCheck> {
+  const { count } = options;
   const problems = await campaignProblems(op, options);
   if (problems.length > 0) throw new Error(problems.join("\n"));
 
@@ -220,7 +217,10 @@ export async function fillPool(
     );
     await create(op, row!);
   }
-  return waitForNumbers(op, waitMs);
+  return checkWaitingProfiles(
+    { db: op.db, sentFor: profileClients(op, op.connect) },
+    { isProtected: (number) => op.protectedNumbers.includes(number) },
+  );
 }
 
 /** Carry on with creates whose answer never came. */
@@ -268,65 +268,6 @@ async function create(op: Operator, row: Row): Promise<string> {
   });
   op.log(`Created profile ${created.id}.`);
   return created.id;
-}
-
-/** Check on every profile without a number until they all have one or time runs out. */
-async function waitForNumbers(
-  op: Operator,
-  waitMs: number,
-): Promise<FillResult> {
-  const deadline = op.now().getTime() + waitMs;
-  let ready = 0;
-  for (;;) {
-    const waiting: FillResult["waiting"] = [];
-    for (const row of await rowsIn(op.db, "provisioning")) {
-      const why = await makeAvailable(op, row);
-      if (why) waiting.push({ rowId: row.id, why });
-      else ready += 1;
-    }
-    if (waiting.length === 0 || op.now().getTime() >= deadline)
-      return { ready, waiting };
-    await op.wait(POLL_MS);
-  }
-}
-
-/**
- * Hand a profile to signup once it has a number and its own key can run an agent. Returns what
- * it still waits for, or undefined when it is ready.
- */
-async function makeAvailable(
-  op: Operator,
-  row: Row,
-): Promise<string | undefined> {
-  try {
-    const profile = await op.org.senderProfiles.get(row.sentProfileId!);
-    const markets = profile.channels?.sms ?? [];
-    const numbers = markets.flatMap((m) => m.numbers ?? []);
-    const [only, ...others] = numbers;
-    if (only?.status !== "ACTIVE" || !only.sender_value)
-      return `Its number is ${only?.status ?? "missing"}. ${markets[0]?.reason_code ?? ""}`.trim();
-    if (others.length > 0) return "It has more than one number.";
-    if (op.protectedNumbers.includes(only.sender_value))
-      return "It has a protected number.";
-
-    const sent = op.connect(
-      op.vault.decrypt(row.apiKey!, profileKeyFor(row.id)),
-    );
-    // One wrong key here would set up an agent on somebody else's account.
-    const channels = await sent.channels.list();
-    if (channels.customer_id !== row.sentProfileId)
-      return "The key belongs to another profile.";
-    const { ready, account_items } = await sent.agents.getPrerequisites();
-    if (!ready)
-      return `It can't run agents yet: ${(account_items ?? []).map((i) => i.name).join(", ")}.`;
-    await update(op.db, row.id, {
-      ...{ status: "available", phone: only.sender_value },
-    });
-    return undefined;
-  } catch (error) {
-    if (!(error instanceof SentApiError)) throw error;
-    return `Sent refused: ${error.status} ${error.code ?? ""}`.trim();
-  }
 }
 
 // Deleting ---------------------------------------------------------------
